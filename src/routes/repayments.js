@@ -89,8 +89,6 @@ router.get(
           message:
             "Failed to retrieve repayments",
 
-          error:
-            error.message
 
         });
 
@@ -121,8 +119,6 @@ router.get(
         message:
           "Server error",
 
-        error:
-          error.message
 
       });
 
@@ -201,8 +197,6 @@ router.get(
           message:
             "Failed to retrieve repayment",
 
-          error:
-            error.message
 
         });
 
@@ -247,8 +241,6 @@ router.get(
         message:
           "Server error",
 
-        error:
-          error.message
 
       });
 
@@ -406,8 +398,6 @@ router.post(
           message:
             "Failed to retrieve loan",
 
-          error:
-            loanError.message
 
         });
 
@@ -582,8 +572,6 @@ router.post(
           message:
             "Failed to validate repayment schedule",
 
-          error:
-            scheduleLookupError.message
 
         });
 
@@ -769,8 +757,6 @@ router.post(
           message:
             "Failed to create repayment record",
 
-          error:
-            repaymentError.message
 
         });
 
@@ -849,8 +835,6 @@ router.post(
           repayment:
             repayment,
 
-          error:
-            loanPaymentError.message
 
         });
 
@@ -965,8 +949,6 @@ router.post(
           loanPayment:
             loanPayment,
 
-          error:
-            scheduleUpdateError.message
 
         });
 
@@ -1040,8 +1022,6 @@ router.post(
           schedule:
             updatedSchedule,
 
-          error:
-            loanUpdateError.message
 
         });
 
@@ -1367,8 +1347,6 @@ await notifyAdmin({
         message:
           "Server error",
 
-        error:
-          error.message
 
       });
 

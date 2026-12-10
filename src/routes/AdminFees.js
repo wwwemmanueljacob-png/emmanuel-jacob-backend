@@ -32,7 +32,6 @@ router.get("/", async (req, res) => {
       return res.status(500).json({
         success: false,
         message: "Failed to load fees.",
-        error: error.message
       });
     }
 
@@ -47,7 +46,6 @@ router.get("/", async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Failed to load fees.",
-      error: error.message
     });
   }
 });
@@ -81,7 +79,6 @@ router.get("/:id", async (req, res) => {
       return res.status(404).json({
         success: false,
         message: "Fee not found.",
-        error: error.message
       });
     }
 
@@ -96,7 +93,6 @@ router.get("/:id", async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Failed to load fee.",
-      error: error.message
     });
   }
 });

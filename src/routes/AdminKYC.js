@@ -51,8 +51,6 @@ router.get("/", async (req, res) => {
         message:
           "Failed to load KYC documents.",
 
-        error:
-          error.message
 
       });
 
@@ -82,8 +80,6 @@ router.get("/", async (req, res) => {
       message:
         "Failed to load KYC documents.",
 
-      error:
-        error.message
 
     });
 
@@ -164,8 +160,6 @@ router.get("/:id", async (req, res) => {
       message:
         "Failed to load KYC document.",
 
-      error:
-        error.message
 
     });
 
@@ -252,8 +246,6 @@ router.put("/:id/approve", async (req, res) => {
         message:
           "Failed to approve KYC document.",
 
-        error:
-          error.message
 
       });
 
@@ -286,8 +278,6 @@ router.put("/:id/approve", async (req, res) => {
       message:
         "Failed to approve KYC document.",
 
-      error:
-        error.message
 
     });
 
@@ -392,8 +382,6 @@ router.put("/:id/reject", async (req, res) => {
         message:
           "Failed to reject KYC document.",
 
-        error:
-          error.message
 
       });
 
@@ -426,8 +414,6 @@ router.put("/:id/reject", async (req, res) => {
       message:
         "Failed to reject KYC document.",
 
-      error:
-        error.message
 
     });
 

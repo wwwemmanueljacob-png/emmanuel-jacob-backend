@@ -1,5 +1,6 @@
 import express from "express";
 import { supabase } from "../lib/supabase.js";
+import { authenticateAdmin } from "../middleware/adminAuth.js";
 
 const router = express.Router();
 
@@ -10,6 +11,7 @@ const router = express.Router();
 
 router.get(
     "/api/followups",
+    authenticateAdmin,
     async (req, res) => {
 
         try {
@@ -62,6 +64,7 @@ router.get(
 
 router.get(
     "/api/followups/:id",
+    authenticateAdmin,
     async (req, res) => {
 
         try {
@@ -115,6 +118,7 @@ router.get(
 
 router.post(
     "/api/followups",
+    authenticateAdmin,
     async (req, res) => {
 
         try {
@@ -244,6 +248,7 @@ router.post(
 
 router.put(
     "/api/followups/:id",
+    authenticateAdmin,
     async (req, res) => {
 
         try {
@@ -337,6 +342,7 @@ router.put(
 
 router.delete(
     "/api/followups/:id",
+    authenticateAdmin,
     async (req, res) => {
 
         try {

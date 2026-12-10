@@ -118,16 +118,19 @@ export async function sendSMS({
 
         if (!SMS_ENABLED) {
 
+            /*
+              Never log the recipient number or the
+              message body: SMS content can contain
+              OTPs and financial details (PII).
+            */
             console.log(
-                "SMS SERVICE DISABLED.",
+                "SMS SERVICE DISABLED — message not sent.",
                 {
                     provider:
                         SMS_PROVIDER,
 
-                    phone:
-                        normalizedPhone,
-
-                    message
+                    phone_tail:
+                        normalizedPhone.slice(-4)
                 }
             );
 

@@ -1,5 +1,6 @@
 import express from "express";
 import { supabase } from "../lib/supabase.js";
+import { authenticate } from "./customerAuth.js";
 
 const router = express.Router();
 
@@ -14,7 +15,7 @@ const router = express.Router();
 GET CUSTOMER SAVINGS
 GET /api/savings
 */
-router.get("/customer/:id", async (req, res) => {
+router.get("/customer/:id", authenticate, async (req, res) => {
   try {
     const customerId = req.params.id;
 
@@ -22,6 +23,13 @@ router.get("/customer/:id", async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Customer ID is required"
+      });
+    }
+
+    if (String(req.customerId) !== String(customerId)) {
+      return res.status(403).json({
+        success: false,
+        message: "You are not allowed to view this customer's savings."
       });
     }
 
@@ -52,7 +60,6 @@ router.get("/customer/:id", async (req, res) => {
       return res.status(500).json({
         success: false,
         message: "Failed to load savings deposits",
-        error: depositsError.message
       });
     }
 
@@ -84,7 +91,6 @@ router.get("/customer/:id", async (req, res) => {
         success: false,
         message:
           "Failed to load savings withdrawals",
-        error: withdrawalsError.message
       });
     }
 
@@ -247,7 +253,7 @@ router.get("/customer/:id", async (req, res) => {
  POST /api/savings/deposit
 =====================================================
 */
-router.post("/deposit", async (req, res) => {
+router.post("/deposit", authenticate, async (req, res) => {
   try {
     const {
       customer_id,
@@ -262,6 +268,13 @@ router.post("/deposit", async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Customer ID is required"
+      });
+    }
+
+    if (String(customer_id) !== String(req.customerId)) {
+      return res.status(403).json({
+        success: false,
+        message: "You can only submit savings deposits for your own account."
       });
     }
 
@@ -337,7 +350,6 @@ router.post("/deposit", async (req, res) => {
       return res.status(500).json({
         success: false,
         message: "Failed to create savings deposit",
-        error: depositError.message
       });
     }
 

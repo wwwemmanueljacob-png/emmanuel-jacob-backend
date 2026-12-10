@@ -1,15 +1,31 @@
+/*
+  dotenv MUST be the first import: ./lib/supabase.js and
+  ./services/smsService.js read process.env while modules
+  are being evaluated, so .env values have to be loaded
+  before any local module runs. (ES modules evaluate
+  imports in source order.)
+*/
+import "dotenv/config";
+
 import express from "express";
 import cors from "cors";
-import dotenv from "dotenv";
 import crypto from "crypto";
 
 import { supabase } from "./lib/supabase.js";
 import {
   authenticateAdmin,
-  adminSessions
+  cacheAdminSession,
+  evictAdminSession,
+  evictAllAdminSessions
 } from "./middleware/adminAuth.js";
 
 import { requirePermission } from "./middleware/permissions.js";
+import { rateLimit } from "./middleware/rateLimit.js";
+import {
+  addMonths,
+  computeLoanTotals,
+  computeScheduleAmounts
+} from "./lib/loanMath.js";
 
 import testSupabaseRouter from "./testSupabase.js";
 import customersRouter from "./routes/customers.js";
@@ -53,9 +69,10 @@ import adminSchedulesRouter from "./routes/AdminSchedules.js";
 import loanProductsRouter from "./routes/loanProducts.js";
 import permissionsRouter from "./routes/permissions.js";
 
-dotenv.config();
-
 const app = express();
+
+/* Do not advertise the framework in response headers. */
+app.disable("x-powered-by");
 
 const PORT = process.env.PORT || 3000;
 
@@ -64,9 +81,48 @@ const PORT = process.env.PORT || 3000;
    MIDDLEWARE
 ========================================= */
 
+/*
+  CORS ALLOWLIST
+
+  The API used to answer with Access-Control-Allow-Origin: *,
+  which let any website call it with a stolen bearer token.
+  Only the known site origins may cross-origin call the API
+  now; override with the CORS_ORIGINS environment variable
+  (comma separated) when the frontend moves.
+*/
+const DEFAULT_CORS_ORIGINS = [
+  "https://wwwemmanueljacob-png.github.io",
+  "https://emmanueljacob.github.io",
+  "https://emmanueljacobgithubio-production.up.railway.app",
+  "http://localhost:8080",
+  "http://localhost:3000"
+];
+
+const allowedCorsOrigins = (
+  process.env.CORS_ORIGINS ||
+  DEFAULT_CORS_ORIGINS.join(",")
+)
+  .split(",")
+  .map(origin => origin.trim())
+  .filter(Boolean);
+
 app.use(
   cors({
-    origin: "*",
+    origin(origin, callback) {
+      /*
+        Requests without an Origin header (server-to-server,
+        webhooks, curl) are allowed; browser requests must
+        match the allowlist.
+      */
+      if (
+        !origin ||
+        allowedCorsOrigins.includes(origin)
+      ) {
+        return callback(null, true);
+      }
+
+      return callback(null, false);
+    },
     methods: [
       "GET",
       "POST",
@@ -81,6 +137,30 @@ app.use(
   })
 );
 
+/*
+  BASIC SECURITY HEADERS
+  (helmet-equivalent basics without a new dependency)
+*/
+app.use((req, res, next) => {
+  res.setHeader(
+    "X-Content-Type-Options",
+    "nosniff"
+  );
+  res.setHeader(
+    "X-Frame-Options",
+    "DENY"
+  );
+  res.setHeader(
+    "Referrer-Policy",
+    "no-referrer"
+  );
+  res.setHeader(
+    "Cross-Origin-Opener-Policy",
+    "same-origin"
+  );
+  next();
+});
+
 app.use(
     "/api/payments/onekhusa/webhook",
     express.raw({
@@ -89,7 +169,20 @@ app.use(
 );
 app.use(express.json());
 
-app.use(testSupabaseRouter);
+/*
+  Diagnostic DB probe route. Never exposed in a normal
+  deployment — enable explicitly with ENABLE_TEST_ROUTES=true.
+*/
+if (
+  String(
+    process.env.ENABLE_TEST_ROUTES || ""
+  )
+    .trim()
+    .toLowerCase() === "true"
+) {
+  app.use(testSupabaseRouter);
+}
+
 app.use(customersRouter);
 app.use(customerAuthRouter);
 app.use("/api/savings", savingsRouter);
@@ -175,45 +268,61 @@ const ADMIN_EMAIL =
   process.env.ADMIN_EMAIL ||
   "admin@jaycobfinancial.com";
 
-const ADMIN_PASSWORD =
-  process.env.ADMIN_PASSWORD ||
-  "admin123456";
+/*
+  ADMIN_PASSWORD must come from the environment.
+
+  There is deliberately no default password anymore:
+  a missing variable generates a random password for
+  this process and prints it once at startup, so the
+  API never falls back to a shared credential such as
+  "admin123456".
+*/
+const ADMIN_PASSWORD = (() => {
+
+  if (process.env.ADMIN_PASSWORD) {
+    return process.env.ADMIN_PASSWORD;
+  }
+
+  const generated = crypto
+    .randomBytes(18)
+    .toString("hex");
+
+  console.warn(
+    "WARNING: ADMIN_PASSWORD is not set. " +
+    "A random admin password was generated for this process. " +
+    "Set the ADMIN_PASSWORD environment variable to keep it stable across restarts. " +
+    `Generated admin password: ${generated}`
+  );
+
+  return generated;
+
+})();
 
 let recoveredAdminPassword = null;
 
 
-/* =========================================
-   TEMPORARY DATABASE
+/*
+  All business data lives in Supabase.
 
-   IMPORTANT:
-   Railway restart/redeploy may reset data.
-
-   Existing system preserved.
-========================================= */
-
-const customers = [
-  {
-    id: "CUST001",
-    full_name: "Customer",
-    email: "customer@example.com",
-    phone: "+265000000000",
-    password: "123456",
-    status: "Active",
-    created_at: new Date().toISOString()
-  }
-];
-
-const sessions = new Map();
-
-const applications = [];
-
-const payments = [];
-
-const supportMessages = [];
+  The old in-memory "temporary database" arrays
+  (customers, sessions, applications, payments,
+  support messages, followups) were removed: they
+  lost data on every Railway restart and several of
+  them backed endpoints that always returned empty
+  results. Only the in-memory audit log cache stays,
+  as a fallback for the durable audit_logs table.
+*/
 
 const auditLogs = [];
 
-const followups = [];
+/*
+  Short-lived cache for /api/admin/statistics.
+  The handler pages through entire tables, which is
+  far too heavy for a dashboard that polls it.
+*/
+let statisticsCache = null;
+
+const STATISTICS_CACHE_MS = 30 * 1000;
 
 
 /* =========================================
@@ -242,6 +351,25 @@ function createId(prefix) {
 }
 
 
+/*
+  Audit log persistence.
+
+  Logs are always kept in memory (capped) so the API
+  keeps working, and are additionally written to the
+  Supabase `audit_logs` table when that table exists.
+  If the table is missing, persistence switches itself
+  off after the first failed insert instead of logging
+  an error on every call.
+
+  An audit trail stored only in process memory lost
+  every credential Railway restarts — not acceptable
+  for a financial API.
+*/
+let auditLogPersistence = "unknown";
+
+const MAX_MEMORY_AUDIT_LOGS = 500;
+
+
 function addAuditLog(
   user,
   action,
@@ -266,51 +394,84 @@ function addAuditLog(
 
   auditLogs.unshift(log);
 
+  if (
+    auditLogs.length >
+    MAX_MEMORY_AUDIT_LOGS
+  ) {
+    auditLogs.length =
+      MAX_MEMORY_AUDIT_LOGS;
+  }
+
+
+  if (
+    auditLogPersistence !== "disabled"
+  ) {
+
+    /*
+      Fire-and-forget: audit logging must never
+      break the operation being logged.
+    */
+    supabase
+      .from("audit_logs")
+      .insert({
+        id: log.id,
+        date: log.date,
+        user: log.user,
+        action: log.action,
+        status: log.status
+      })
+      .then(({ error }) => {
+
+        if (!error) {
+          auditLogPersistence =
+            "supabase";
+          return;
+        }
+
+        const missingTable =
+          error.code === "42P01" ||
+          error.code === "42703";
+
+        if (missingTable) {
+          auditLogPersistence =
+            "disabled";
+
+          console.warn(
+            "AUDIT LOGS: Supabase table " +
+            "'audit_logs' is missing or has " +
+            "unexpected columns — audit logs are " +
+            "kept in memory only. Create the table " +
+            "to enable durable audit logging."
+          );
+
+          return;
+        }
+
+        console.error(
+          "AUDIT LOG INSERT ERROR:",
+          error.message
+        );
+
+      })
+      .catch(error => {
+        console.error(
+          "AUDIT LOG INSERT ERROR:",
+          error
+        );
+      });
+
+  }
+
   return log;
 
 }
 
 
-/* =========================================
-   ADD MONTHS SAFELY
-   Prevents dates such as January 31
-   jumping over the intended month.
-========================================= */
-
-function addMonths(
-  date,
-  months
-) {
-
-  const result =
-    new Date(date);
-
-  const originalDay =
-    result.getDate();
-
-  result.setDate(1);
-
-  result.setMonth(
-    result.getMonth() + months
-  );
-
-  const lastDayOfMonth =
-    new Date(
-      result.getFullYear(),
-      result.getMonth() + 1,
-      0
-    ).getDate();
-
-  result.setDate(
-    Math.min(
-      originalDay,
-      lastDayOfMonth
-    )
-  );
-
-  return result;
-
-}
+/*
+  addMonths() moved to ./lib/loanMath.js so it can be
+  unit tested (January 31 + 1 month must not jump to
+  March). Import at the top of this file.
+*/
 
 
 
@@ -439,376 +600,6 @@ app.get(
 
 
 /* =========================================
-   CREATE LOAN APPLICATION
-========================================= */
-
-app.post(
-  "/api/loans/apply",
-
-  authenticate,
-
-  (req, res) => {
-
-    const {
-      loan_type,
-      amount,
-      duration_months
-    } = req.body;
-
-    if (
-      !loan_type ||
-      !amount ||
-      !duration_months
-    ) {
-
-      return res.status(400).json({
-
-        success: false,
-
-        message:
-          "Loan type, amount and duration are required."
-
-      });
-
-    }
-
-    const loanAmount =
-      Number(amount);
-
-    const duration =
-      Number(duration_months);
-
-    if (
-      isNaN(loanAmount) ||
-      loanAmount <= 0
-    ) {
-
-      return res.status(400).json({
-
-        success: false,
-
-        message:
-          "Please enter a valid loan amount."
-
-      });
-
-    }
-
-    if (
-      isNaN(duration) ||
-      duration <= 0
-    ) {
-
-      return res.status(400).json({
-
-        success: false,
-
-        message:
-          "Please enter a valid loan duration."
-
-      });
-
-    }
-
-    const application = {
-
-      id:
-        createId("LOAN"),
-
-      customer_id:
-        req.customer.id,
-
-      customer_name:
-        req.customer.full_name,
-
-      customer_email:
-        req.customer.email,
-
-      loan_type,
-
-      amount:
-        loanAmount,
-
-      duration_months:
-        duration,
-
-      interest_rate:
-        0,
-
-      status:
-        "PENDING",
-
-      created_at:
-        new Date().toISOString(),
-
-      updated_at:
-        new Date().toISOString(),
-
-      reviewed_at:
-        null,
-
-      reviewed_by:
-        null
-
-    };
-
-    applications.push(
-      application
-    );
-
-    addAuditLog(
-      req.customer.email,
-      "Created loan application " +
-      application.id
-    );
-
-    res.status(201).json({
-
-      success: true,
-
-      message:
-        "Loan application submitted successfully.",
-
-      application
-
-    });
-
-  }
-);
-
-
-/* =========================================
-   GET CUSTOMER APPLICATIONS
-========================================= */
-
-app.get(
-  "/api/loans/my-applications",
-
-  authenticate,
-
-  (req, res) => {
-
-    const customerApplications =
-      applications.filter(
-
-        application =>
-
-          application.customer_id ===
-          req.customer.id
-
-      );
-
-    res.json({
-
-      success: true,
-
-      applications:
-        customerApplications
-
-    });
-
-  }
-);
-
-
-/* =========================================
-   GET SINGLE CUSTOMER APPLICATION
-========================================= */
-
-app.get(
-  "/api/loans/:id",
-
-  authenticate,
-
-  (req, res) => {
-
-    const application =
-      applications.find(
-
-        application =>
-
-          application.id ===
-          req.params.id &&
-
-          application.customer_id ===
-          req.customer.id
-
-      );
-
-    if (!application) {
-
-      return res.status(404).json({
-
-        success: false,
-
-        message:
-          "Loan application not found."
-
-      });
-
-    }
-
-    res.json({
-
-      success: true,
-
-      application
-
-    });
-
-  }
-);
-
-
-/* =========================================
-   CUSTOMER PAYMENTS
-========================================= */
-
-app.get(
-  "/api/payments/my-payments",
-
-  authenticate,
-
-  (req, res) => {
-
-    const customerPayments =
-      payments.filter(
-
-        payment =>
-
-          payment.customer_id ===
-          req.customer.id
-
-      );
-
-    res.json({
-
-      success: true,
-
-      payments:
-        customerPayments
-
-    });
-
-  }
-);
-
-
-/* =========================================
-   SEND SUPPORT MESSAGE
-========================================= */
-
-app.post(
-  "/api/support/send",
-
-  authenticate,
-
-  (req, res) => {
-
-    const {
-      subject,
-      message
-    } = req.body;
-
-    if (!message) {
-
-      return res.status(400).json({
-
-        success: false,
-
-        message:
-          "Message is required."
-
-      });
-
-    }
-
-    const supportMessage = {
-
-      id:
-        createId("MSG"),
-
-      customer_id:
-        req.customer.id,
-
-      name:
-        req.customer.full_name,
-
-      email:
-        req.customer.email,
-
-      subject:
-        subject ||
-        "Customer Support",
-
-      message,
-
-      status:
-        "NEW",
-
-      created_at:
-        new Date().toISOString()
-
-    };
-
-    supportMessages.push(
-      supportMessage
-    );
-
-    addAuditLog(
-      req.customer.email,
-      "Sent support message"
-    );
-
-    res.status(201).json({
-
-      success: true,
-
-      message:
-        "Support message sent successfully.",
-
-      supportMessage
-
-    });
-
-  }
-);
-
-
-/* =========================================
-   GET CUSTOMER SUPPORT MESSAGES
-========================================= */
-
-app.get(
-  "/api/support/my-messages",
-
-  authenticate,
-
-  (req, res) => {
-
-    const messages =
-      supportMessages.filter(
-
-        message =>
-
-          message.customer_id ===
-          req.customer.id
-
-      );
-
-    res.json({
-
-      success: true,
-
-      messages
-
-    });
-
-  }
-);
-
-
-/* =========================================
    ADMIN API
 ========================================= */
 
@@ -820,6 +611,12 @@ app.get(
 
 app.post(
   "/api/admin/login",
+
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    name: "admin-login"
+  }),
 
   async (req, res) => {
 
@@ -888,8 +685,6 @@ app.post(
           message:
             "Unable to verify administrator account.",
 
-          error:
-            adminError.message
 
         });
 
@@ -995,12 +790,6 @@ app.post(
       };
 
 
-      adminSessions.set(
-        token,
-        admin
-      );
-
-
       /* =====================================
          SAVE ADMIN SESSION TO SUPABASE
       ===================================== */
@@ -1067,9 +856,7 @@ app.post(
           sessionError
         );
 
-        adminSessions.delete(
-          token
-        );
+        evictAdminSession(token);
 
         return res.status(500).json({
 
@@ -1078,12 +865,23 @@ app.post(
           message:
             "Administrator session could not be created.",
 
-          error:
-            sessionError.message
 
         });
 
       }
+
+
+      /*
+        Cache the session only after it was
+        successfully persisted, together with
+        its expiry so the middleware can expire
+        it without a database round-trip.
+      */
+      cacheAdminSession(
+        token,
+        admin,
+        expiresAt
+      );
 
 
       /* =====================================
@@ -1148,8 +946,6 @@ app.post(
         message:
           "Administrator login could not be completed.",
 
-        error:
-          error.message
 
       });
 
@@ -1203,9 +999,7 @@ app.post(
       }
 
 
-      adminSessions.delete(
-        req.adminToken
-      );
+      evictAdminSession(req.adminToken);
 
 
       addAuditLog(
@@ -1310,8 +1104,6 @@ app.get(
           message:
             "Unable to load customers from Supabase.",
 
-          error:
-            error.message
 
         });
 
@@ -1340,8 +1132,6 @@ app.get(
         message:
           "Customers could not be loaded.",
 
-        error:
-          error.message
 
       });
 
@@ -1508,8 +1298,6 @@ app.put(
           message:
             "Unable to reject withdrawal.",
 
-          error:
-            updateError.message
 
         });
 
@@ -1546,8 +1334,6 @@ app.put(
         message:
           "Unable to reject withdrawal.",
 
-        error:
-          error.message
 
       });
 
@@ -1661,8 +1447,6 @@ app.put(
             error.message ||
             "Unable to approve withdrawal.",
 
-          error:
-            error.message
 
         });
 
@@ -1738,8 +1522,6 @@ app.put(
         message:
           "Unable to approve withdrawal.",
 
-        error:
-          error.message
 
       });
 
@@ -1802,8 +1584,6 @@ app.get(
           message:
             "Unable to load withdrawals from Supabase.",
 
-          error:
-            error.message
 
         });
 
@@ -1832,8 +1612,6 @@ app.get(
         message:
           "Withdrawals could not be loaded.",
 
-        error:
-          error.message
 
       });
 
@@ -1897,8 +1675,6 @@ app.get(
           message:
             "Unable to load transfers from Supabase.",
 
-          error:
-            error.message
 
         });
 
@@ -1927,8 +1703,6 @@ app.get(
         message:
           "Transfers could not be loaded.",
 
-        error:
-          error.message
 
       });
 
@@ -2004,8 +1778,6 @@ app.get(
           message:
             "Unable to load loan applications from Supabase.",
 
-          error:
-            error.message
 
         });
 
@@ -2034,8 +1806,6 @@ app.get(
         message:
           "Loan applications could not be loaded.",
 
-        error:
-          error.message
 
       });
 
@@ -2084,8 +1854,6 @@ app.get(
           message:
             "Unable to load loan application.",
 
-          error:
-            error.message
 
         });
 
@@ -2127,8 +1895,6 @@ app.get(
         message:
           "Loan application could not be loaded.",
 
-        error:
-          error.message
 
       });
 
@@ -2269,8 +2035,6 @@ app.put(
           message:
             "Unable to find the loan application.",
 
-          error:
-            findError.message
 
         });
 
@@ -2373,8 +2137,6 @@ app.put(
             message:
               "Unable to update loan application status.",
 
-            error:
-              updateError.message
 
           });
 
@@ -2497,25 +2259,15 @@ if (
          Principal + Total Interest
       ===================================== */
 
-      const totalInterest =
-        principal *
-        (interestRate / 100) *
-        duration;
-
-      const totalAmount =
-        principal +
-        totalInterest;
-
-
-      const roundedTotalAmount =
-        Number(
-          totalAmount.toFixed(2)
-        );
-
-
-      const monthlyInstallment =
-        roundedTotalAmount /
-        duration;
+      const {
+        totalInterest,
+        totalAmount: roundedTotalAmount,
+        monthlyInstallment
+      } = computeLoanTotals(
+        principal,
+        interestRate,
+        duration
+      );
 
 
       /* =====================================
@@ -2595,8 +2347,6 @@ if (
           message:
             "Unable to check whether the loan already exists.",
 
-          error:
-            existingLoanError.message
 
         });
 
@@ -2608,6 +2358,14 @@ if (
         existingLoans.length > 0
           ? existingLoans[0]
           : null;
+
+      /*
+        Records created during THIS request, so a later
+        failure can be rolled back instead of leaving a
+        half-created loan behind.
+      */
+      let createdLoanHere = false;
+      let createdSchedulesHere = false;
 
 
       /* =====================================
@@ -2679,8 +2437,6 @@ if (
             message:
               "Loan application could not be approved because the loan record could not be created.",
 
-            error:
-              loanError.message
 
           });
 
@@ -2689,6 +2445,9 @@ if (
 
         loan =
           newLoan;
+
+        createdLoanHere =
+          true;
 
       } else {
 
@@ -2740,8 +2499,6 @@ if (
           message:
             "Loan was created, but repayment schedules could not be checked.",
 
-          error:
-            scheduleCheckError.message,
 
           loan_id:
             loan.id
@@ -2762,8 +2519,17 @@ if (
 
         const schedules = [];
 
-        let scheduledBeforeFinal =
-          0;
+        /*
+          Per-installment amounts come from the tested
+          loanMath helper, so the final installment
+          always absorbs the rounding remainder and the
+          rows sum exactly to the loan total.
+        */
+        const scheduleAmounts =
+          computeScheduleAmounts(
+            roundedTotalAmount,
+            duration
+          );
 
 
         for (
@@ -2779,42 +2545,10 @@ if (
             );
 
 
-          let amountDue;
-
-
-          /* =================================
-             FINAL INSTALLMENT
-             
-             Adjust final amount so the total
-             schedules exactly equal the loan
-             total amount.
-          ================================= */
-
-          if (
-            installmentNumber === duration
-          ) {
-
-            amountDue =
-              roundedTotalAmount -
-              scheduledBeforeFinal;
-
-          } else {
-
-            amountDue =
-              Number(
-                monthlyInstallment.toFixed(2)
-              );
-
-            scheduledBeforeFinal +=
-              amountDue;
-
-          }
-
-
-          amountDue =
-            Number(
-              amountDue.toFixed(2)
-            );
+          const amountDue =
+            scheduleAmounts[
+              installmentNumber - 1
+            ];
 
 
           schedules.push({
@@ -2867,6 +2601,28 @@ if (
             scheduleInsertError
           );
 
+          /*
+            Compensating rollback: if this request created
+            the loan, delete it again so we never leave a
+            loan record without a repayment schedule.
+          */
+          if (createdLoanHere) {
+
+            const { error: rollbackError } =
+              await supabase
+                .from("loans")
+                .delete()
+                .eq("id", loan.id);
+
+            if (rollbackError) {
+              console.error(
+                "LOAN ROLLBACK ERROR:",
+                rollbackError
+              );
+            }
+
+          }
+
           return res.status(500).json({
 
             success: false,
@@ -2874,8 +2630,6 @@ if (
             message:
               "Loan was created, but repayment schedules could not be created.",
 
-            error:
-              scheduleInsertError.message,
 
             loan_id:
               loan.id
@@ -2883,6 +2637,9 @@ if (
           });
 
         }
+
+        createdSchedulesHere =
+          true;
 
       } else {
 
@@ -2951,6 +2708,46 @@ if (
           applicationUpdateError
         );
 
+        /*
+          Compensating rollback: remove everything this
+          request created so the application stays
+          PENDING and the approval can be retried
+          without duplicating loans or schedules.
+        */
+        if (createdSchedulesHere) {
+
+          const { error: rollbackSchedulesError } =
+            await supabase
+              .from("loan_schedules")
+              .delete()
+              .eq("loan_id", loan.id);
+
+          if (rollbackSchedulesError) {
+            console.error(
+              "SCHEDULE ROLLBACK ERROR:",
+              rollbackSchedulesError
+            );
+          }
+
+        }
+
+        if (createdLoanHere) {
+
+          const { error: rollbackLoanError } =
+            await supabase
+              .from("loans")
+              .delete()
+              .eq("id", loan.id);
+
+          if (rollbackLoanError) {
+            console.error(
+              "LOAN ROLLBACK ERROR:",
+              rollbackLoanError
+            );
+          }
+
+        }
+
         return res.status(500).json({
 
           success: false,
@@ -2958,8 +2755,6 @@ if (
           message:
             "Loan and repayment schedules were created, but the application status could not be updated.",
 
-          error:
-            applicationUpdateError.message,
 
           loan_id:
             loan.id
@@ -3249,8 +3044,6 @@ try {
         message:
           "Loan application approval could not be completed.",
 
-        error:
-          error.message
 
       });
 
@@ -3270,6 +3063,21 @@ app.get(
   async (req, res) => {
 
     try {
+
+      /*
+        Serve cached statistics for 30 seconds so a
+        polling dashboard does not re-scan every table
+        on each refresh.
+      */
+      if (
+        statisticsCache &&
+        (Date.now() - statisticsCache.at) <
+          STATISTICS_CACHE_MS
+      ) {
+        return res.json(
+          statisticsCache.body
+        );
+      }
 
       /*
        * Fetch all rows in batches so statistics
@@ -4822,7 +4630,7 @@ const analyticsTotals = {
          RESPONSE
       ===================================== */
 
-      res.json({
+      const statisticsResponseBody = {
 
         success: true,
 
@@ -4967,7 +4775,14 @@ const analyticsTotals = {
 
         }
 
-      });
+      };
+
+      statisticsCache = {
+        at: Date.now(),
+        body: statisticsResponseBody
+      };
+
+      res.json(statisticsResponseBody);
 
     } catch (error) {
 
@@ -4983,116 +4798,10 @@ const analyticsTotals = {
         message:
           "Failed to load admin statistics.",
 
-        error:
-          error.message
 
       });
 
     }
-
-  }
-);
-
-
-/* =========================================
-   CREATE FOLLOW-UP
-========================================= */
-
-app.post(
-  "/api/admin/followups",
-
-  authenticateAdmin,
-
-  (req, res) => {
-
-    const {
-      customer,
-      date,
-      priority,
-      notes
-    } = req.body;
-
-    if (
-      !customer ||
-      !date ||
-      !notes
-    ) {
-
-      return res.status(400).json({
-
-        success: false,
-
-        message:
-          "Customer, date and notes are required."
-
-      });
-
-    }
-
-    const followup = {
-
-      id:
-        createId("FOLLOWUP"),
-
-      customer,
-
-      date,
-
-      priority:
-        priority || "Normal",
-
-      notes,
-
-      created_by:
-        req.admin.email,
-
-      created_at:
-        new Date().toISOString()
-
-    };
-
-    followups.unshift(
-      followup
-    );
-
-    addAuditLog(
-      req.admin.email,
-      "Created follow-up"
-    );
-
-    res.status(201).json({
-
-      success: true,
-
-      message:
-        "Follow-up created successfully.",
-
-      followup
-
-    });
-
-  }
-);
-
-
-/* =========================================
-   GET FOLLOW-UPS
-========================================= */
-
-app.get(
-  "/api/admin/followups",
-
-  authenticateAdmin,
-
-  (req, res) => {
-
-    res.json({
-
-      success: true,
-
-      followups
-
-    });
 
   }
 );
@@ -5107,37 +4816,54 @@ app.get(
 
   authenticateAdmin,
 
-  (req, res) => {
+  async (req, res) => {
 
-    res.json({
+    /*
+      Prefer the durable Supabase audit log when it is
+      available; fall back to the in-memory copy.
+    */
+    if (
+      auditLogPersistence === "supabase"
+    ) {
+
+      try {
+
+        const {
+          data,
+          error
+        } = await supabase
+          .from("audit_logs")
+          .select(
+            "id, date, user, action, status"
+          )
+          .order(
+            "date",
+            { ascending: false }
+          )
+          .limit(200);
+
+
+        if (!error && data) {
+          return res.json({
+            success: true,
+            auditLogs: data
+          });
+        }
+
+      } catch (error) {
+        console.error(
+          "AUDIT LOGS READ ERROR:",
+          error
+        );
+      }
+
+    }
+
+    return res.json({
 
       success: true,
 
       auditLogs
-
-    });
-
-  }
-);
-
-
-/* =========================================
-   GET SUPPORT MESSAGES
-========================================= */
-
-app.get(
-  "/api/admin/support-messages",
-
-  authenticateAdmin,
-
-  (req, res) => {
-
-    res.json({
-
-      success: true,
-
-      messages:
-        supportMessages
 
     });
 
@@ -5214,8 +4940,6 @@ app.get(
           message:
             "Unable to load login attempt statistics.",
 
-          error:
-            loginAttemptsResult.error.message
 
         });
 
@@ -5238,8 +4962,6 @@ app.get(
           message:
             "Unable to load security event statistics.",
 
-          error:
-            securityEventsResult.error.message
 
         });
 
@@ -5262,8 +4984,6 @@ app.get(
           message:
             "Unable to load active customer session statistics.",
 
-          error:
-            activeSessionsResult.error.message
 
         });
 
@@ -5316,8 +5036,6 @@ app.get(
         message:
           "Security overview could not be loaded.",
 
-        error:
-          error.message
 
       });
 
@@ -5363,8 +5081,6 @@ app.get(
           message:
             "Unable to load login activity.",
 
-          error:
-            error.message
 
         });
 
@@ -5394,8 +5110,6 @@ app.get(
         message:
           "Login activity could not be loaded.",
 
-        error:
-          error.message
 
       });
 
@@ -5441,8 +5155,6 @@ app.get(
           message:
             "Unable to load security events.",
 
-          error:
-            error.message
 
         });
 
@@ -5472,8 +5184,6 @@ app.get(
         message:
           "Security events could not be loaded.",
 
-        error:
-          error.message
 
       });
 
@@ -5523,8 +5233,6 @@ app.get(
           message:
             "Unable to load active customer sessions.",
 
-          error:
-            error.message
 
         });
 
@@ -5554,8 +5262,6 @@ app.get(
         message:
           "Active customer sessions could not be loaded.",
 
-        error:
-          error.message
 
       });
 
@@ -5618,8 +5324,6 @@ app.get(
           message:
             "Unable to load login attempts.",
 
-          error:
-            loginAttempts.error.message
 
         });
 
@@ -5637,8 +5341,6 @@ app.get(
           message:
             "Unable to load security events.",
 
-          error:
-            securityEvents.error.message
 
         });
 
@@ -5656,8 +5358,6 @@ app.get(
           message:
             "Unable to load active sessions.",
 
-          error:
-            activeSessions.error.message
 
         });
 
@@ -5719,8 +5419,6 @@ app.get(
         message:
           "Security system could not be loaded.",
 
-        error:
-          error.message
 
       });
 
@@ -5741,6 +5439,12 @@ const recoveryRequests =
 
 app.post(
   "/api/admin/recovery/request",
+
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    name: "admin-recovery-request"
+  }),
 
   async (req, res) => {
 
@@ -5886,27 +5590,55 @@ app.post(
 
 
       /* =====================================
-         TEMPORARY SERVER LOG
-         
-         REMOVE THIS WHEN REAL EMAIL
-         DELIVERY IS CONNECTED.
+         OTP DELIVERY
+
+         No email/SMS provider is connected yet, so
+         the OTP can only be handed out through the
+         server log. Writing recovery OTPs to the
+         log in production leaks a credential to
+         anyone with log access, so it now requires
+         the explicit ADMIN_OTP_LOG=true flag.
+
+         Connect a real delivery provider and remove
+         this flag when possible.
       ===================================== */
 
-      console.log(
-        "ADMIN RECOVERY OTP:",
-        {
-          email:
-            normalizedEmail,
+      const otpLoggingEnabled =
+        String(
+          process.env.ADMIN_OTP_LOG || ""
+        )
+          .trim()
+          .toLowerCase() === "true";
 
-          otp,
 
-          expiresAt:
-            new Date(
-              expiresAt
-            ).toISOString()
+      if (otpLoggingEnabled) {
 
-        }
-      );
+        console.log(
+          "ADMIN RECOVERY OTP:",
+          {
+            email:
+              normalizedEmail,
+
+            otp,
+
+            expiresAt:
+              new Date(
+                expiresAt
+              ).toISOString()
+
+          }
+        );
+
+      } else {
+
+        console.warn(
+          "ADMIN RECOVERY: An OTP was generated for " +
+          normalizedEmail +
+          " but was NOT logged. Set ADMIN_OTP_LOG=true " +
+          "(development only) until real OTP delivery is connected."
+        );
+
+      }
 
 
       /* =====================================
@@ -5951,6 +5683,12 @@ app.post(
 
 app.post(
   "/api/admin/recovery/verify",
+
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    name: "admin-recovery-verify"
+  }),
 
   async (req, res) => {
 
@@ -6141,6 +5879,12 @@ app.post(
 app.post(
   "/api/admin/recovery/reset-password",
 
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    name: "admin-recovery-reset"
+  }),
+
   async (req, res) => {
 
     try {
@@ -6231,12 +5975,41 @@ app.post(
 
       /* =====================================
          CHECK OTP
+
+         Wrong attempts must be counted here too,
+         otherwise this endpoint could be used to
+         brute-force the 6-digit OTP while bypassing
+         the attempt limit enforced by /verify.
       ===================================== */
 
       if (
         String(otp).trim() !==
         recovery.otp
       ) {
+
+        recovery.attempts +=
+          1;
+
+
+        if (
+          recovery.attempts >= 5
+        ) {
+
+          recoveryRequests.delete(
+            normalizedEmail
+          );
+
+          return res.status(429).json({
+
+            success: false,
+
+            message:
+              "Too many incorrect OTP attempts. Please request a new OTP."
+
+          });
+
+        }
+
 
         return res.status(400).json({
 
@@ -6321,7 +6094,7 @@ app.post(
          LOGOUT EXISTING ADMIN SESSIONS
       ===================================== */
 
-      adminSessions.clear();
+      evictAllAdminSessions();
 
 
       /* =====================================
@@ -6377,6 +6150,63 @@ app.use(
 
   }
 );
+
+
+/* =========================================
+   SESSION HOUSEKEEPING
+=========================================
+
+  customer_sessions rows that expired more than
+  seven days ago are unusable; purge them so the
+  table does not grow without bound. (Admin
+  sessions live in memory and expire on their own.)
+*/
+const SESSION_SWEEP_INTERVAL_MS =
+  6 * 60 * 60 * 1000; // every 6 hours
+
+
+async function sweepExpiredCustomerSessions() {
+
+  try {
+
+    const cutoff =
+      new Date(
+        Date.now() -
+        7 * 24 * 60 * 60 * 1000
+      ).toISOString();
+
+
+    const { error } = await supabase
+      .from("customer_sessions")
+      .delete()
+      .lt("expires_at", cutoff);
+
+
+    if (error) {
+
+      console.error(
+        "Session sweep error:",
+        error
+      );
+
+    }
+
+  } catch (error) {
+
+    console.error(
+      "Session sweep failed:",
+      error
+    );
+
+  }
+
+}
+
+
+setInterval(
+  sweepExpiredCustomerSessions,
+  SESSION_SWEEP_INTERVAL_MS
+).unref();
 
 
 /* =========================================

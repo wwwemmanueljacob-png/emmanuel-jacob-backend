@@ -114,8 +114,6 @@ router.put(
                     message:
                         "Deposit request not found.",
 
-                    error:
-                        depositRequestError.message
 
                 });
 
@@ -200,8 +198,6 @@ router.put(
                         message:
                             "Unable to reject deposit request.",
 
-                        error:
-                            updateError.message
 
                     });
 
@@ -312,8 +308,6 @@ router.put(
                         approvalError.message ||
                         "Unable to approve deposit request.",
 
-                    error:
-                        approvalError.message
 
                 });
 
@@ -516,8 +510,6 @@ router.put(
                 message:
                     "Unable to process deposit request.",
 
-                error:
-                    error.message
 
             });
 

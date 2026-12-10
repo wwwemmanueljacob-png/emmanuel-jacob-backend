@@ -7,6 +7,65 @@ import { supabase } from "../lib/supabase.js";
 
 export const adminSessions =
   new Map();
+
+/*
+  Metadata for each cached session token:
+
+    expiresAt  – absolute expiry (ms epoch)
+    verifiedAt – when the cache entry was last
+                 confirmed against the database
+
+  Cached entries are revalidated against Supabase at
+  most once per REVALIDATE_INTERVAL_MS, so expired
+  sessions and deactivated admins no longer keep
+  working until the process restarts.
+*/
+export const adminSessionMeta =
+  new Map();
+
+const REVALIDATE_INTERVAL_MS =
+  60 * 1000;
+
+
+export function cacheAdminSession(
+  token,
+  admin,
+  expiresAt
+) {
+
+  adminSessions.set(
+    token,
+    admin
+  );
+
+  adminSessionMeta.set(
+    token,
+    {
+      expiresAt:
+        expiresAt
+          ? new Date(expiresAt).getTime()
+          : null,
+
+      verifiedAt:
+        Date.now()
+    }
+  );
+
+}
+
+
+export function evictAdminSession(token) {
+  adminSessions.delete(token);
+  adminSessionMeta.delete(token);
+}
+
+
+export function evictAllAdminSessions() {
+  adminSessions.clear();
+  adminSessionMeta.clear();
+}
+
+
 /* =========================================
    ADMIN AUTHENTICATION MIDDLEWARE
 ========================================= */
@@ -63,6 +122,52 @@ export async function authenticateAdmin(
 
   let admin =
     adminSessions.get(token);
+
+
+  /* =========================================
+     REVALIDATE STALE / EXPIRED CACHE ENTRIES
+
+     A cache hit is only trusted while it is
+     younger than REVALIDATE_INTERVAL_MS and
+     has not passed its expiry. Anything else
+     is evicted and re-checked against the
+     database below, which enforces session
+     expiry, is_active and admin deactivation.
+  ========================================= */
+
+  if (admin) {
+
+    const meta =
+      adminSessionMeta.get(token);
+
+    const now =
+      Date.now();
+
+    const expired =
+      Boolean(
+        meta &&
+        meta.expiresAt &&
+        now >= meta.expiresAt
+      );
+
+    const stale =
+      Boolean(
+        !meta ||
+        !meta.verifiedAt ||
+        (now - meta.verifiedAt) >=
+          REVALIDATE_INTERVAL_MS
+      );
+
+    if (expired || stale) {
+
+      evictAdminSession(token);
+
+      admin =
+        null;
+
+    }
+
+  }
 
 
   /* =====================================
@@ -271,9 +376,10 @@ export async function authenticateAdmin(
       };
 
 
-      adminSessions.set(
+      cacheAdminSession(
         token,
-        admin
+        admin,
+        sessionRecord.expires_at
       );
 
     } catch (error) {

@@ -2,6 +2,8 @@ import express from "express";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { supabase } from "../lib/supabase.js";
+import { rateLimit } from "../middleware/rateLimit.js";
+import { emailMatchPattern } from "../lib/normalize.js";
 
 const router = express.Router();
 
@@ -52,6 +54,11 @@ POST /api/customers/login
 
 router.post(
   "/api/customers/login",
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    name: "customer-login"
+  }),
   async (req, res) => {
 
     try {
@@ -96,17 +103,32 @@ router.post(
 
       if (email) {
 
-        query = query.eq(
-          "email",
-          email.trim().toLowerCase()
-        );
+        /*
+          Case-insensitive EXACT match.
+
+          Registration historically stored the email in
+          whatever case the user typed while this lookup
+          lowercased it — so "Amara@example.com" could
+          never log in. ilike with an escaped pattern
+          matches the normalized form and any legacy
+          mixed-case row. limit(1) guards against
+          duplicate rows created by that bug.
+        */
+        query = query
+          .ilike(
+            "email",
+            emailMatchPattern(email)
+          )
+          .limit(1);
 
       } else {
 
-        query = query.eq(
-          "phone",
-          phone.trim()
-        );
+        query = query
+          .eq(
+            "phone",
+            phone.trim()
+          )
+          .limit(1);
 
       }
 
@@ -131,8 +153,6 @@ router.post(
           message:
             "Unable to find customer.",
 
-          error:
-            error.message
 
         });
 
@@ -522,8 +542,6 @@ router.post(
           message:
             "Unable to create customer session.",
 
-          error:
-            sessionError.message
 
         });
 
@@ -601,8 +619,6 @@ router.post(
           message:
             "Unable to complete customer login.",
 
-          error:
-            updateError.message
 
         });
 
@@ -666,288 +682,24 @@ GET /api/auth/profile
 
 router.get(
   "/api/auth/profile",
+  authenticate,
   async (req, res) => {
 
     try {
 
-      const authorization =
-        req.headers.authorization || "";
-
-
-      if (!authorization) {
-
-        return res.status(401).json({
-
-          success: false,
-
-          message:
-            "Authentication token is required."
-
-        });
-
-      }
-
-
-      const parts =
-        authorization.trim().split(/\s+/);
-
-
-      if (
-        parts.length !== 2 ||
-        parts[0] !== "Bearer" ||
-        !parts[1]
-      ) {
-
-        return res.status(401).json({
-
-          success: false,
-
-          message:
-            "Invalid authentication format."
-
-        });
-
-      }
-
-
-      const token =
-        parts[1].trim();
-
-
       /*
-      -------------------------------------------------
-      FIND ACTIVE SESSION
-      -------------------------------------------------
+        authenticate() has already verified the
+        session token, its expiry and the account
+        status (including blocking), and attached
+        the customer to the request. This route
+        previously re-implemented that logic inline
+        and had drifted: it never checked whether
+        the account was blocked.
       */
-
-      const {
-        data: session,
-        error: sessionError
-      } = await supabase
-        .from("customer_sessions")
-        .select(`
-          id,
-          customer_id,
-          expires_at,
-          last_activity,
-          is_active
-        `)
-        .eq(
-          "session_token",
-          token
-        )
-        .eq(
-          "is_active",
-          true
-        )
-        .maybeSingle();
-
-
-      if (sessionError) {
-
-        console.error(
-          "Profile session lookup error:",
-          sessionError
-        );
-
-        return res.status(500).json({
-
-          success: false,
-
-          message:
-            "Unable to verify session.",
-
-          error:
-            sessionError.message
-
-        });
-
-      }
-
-
-      if (!session) {
-
-        return res.status(401).json({
-
-          success: false,
-
-          message:
-            "Your login session is invalid."
-
-        });
-
-      }
-
-
-      /*
-      -------------------------------------------------
-      CHECK EXPIRATION
-      -------------------------------------------------
-      */
-
-      const expiresAt =
-        new Date(
-          session.expires_at
-        );
-
-
-      if (
-        Number.isNaN(
-          expiresAt.getTime()
-        ) ||
-        expiresAt <= new Date()
-      ) {
-
-        const expirationTime =
-          new Date().toISOString();
-
-
-        const {
-          error: expirationError
-        } = await supabase
-          .from("customer_sessions")
-          .update({
-
-            is_active:
-              false,
-
-            logged_out_at:
-              expirationTime,
-
-            last_activity:
-              expirationTime
-
-          })
-          .eq(
-            "id",
-            session.id
-          );
-
-
-        if (expirationError) {
-
-          console.error(
-            "Session expiration update error:",
-            expirationError
-          );
-
-        }
-
-
-        return res.status(401).json({
-
-          success: false,
-
-          message:
-            "Your login session has expired."
-
-        });
-
-      }
-
-
-      /*
-      -------------------------------------------------
-      UPDATE LAST ACTIVITY
-      -------------------------------------------------
-      */
-
-      const {
-        error: activityError
-      } = await supabase
-        .from("customer_sessions")
-        .update({
-
-          last_activity:
-            new Date().toISOString()
-
-        })
-        .eq(
-          "id",
-          session.id
-        );
-
-
-      if (activityError) {
-
-        console.error(
-          "Profile activity update error:",
-          activityError
-        );
-
-      }
-
-
-      /*
-      -------------------------------------------------
-      GET CUSTOMER
-      -------------------------------------------------
-      */
-
-      const {
-        data: customer,
-        error: customerError
-      } = await supabase
-        .from("customers")
-        .select("*")
-        .eq(
-          "id",
-          session.customer_id
-        )
-        .maybeSingle();
-
-
-      if (customerError) {
-
-        console.error(
-          "Customer profile lookup error:",
-          customerError
-        );
-
-        return res.status(500).json({
-
-          success: false,
-
-          message:
-            "Unable to retrieve customer profile.",
-
-          error:
-            customerError.message
-
-        });
-
-      }
-
-
-      if (!customer) {
-
-        return res.status(404).json({
-
-          success: false,
-
-          message:
-            "Customer account not found."
-
-        });
-
-      }
-
-
-      /*
-      -------------------------------------------------
-      RETURN SAFE CUSTOMER
-      -------------------------------------------------
-      */
-
       return res.json({
-
         success: true,
-
-        customer:
-          safeCustomer(customer)
-
+        customer: safeCustomer(req.customer)
       });
-
 
     } catch (error) {
 
@@ -956,14 +708,9 @@ router.get(
         error
       );
 
-
       return res.status(500).json({
-
         success: false,
-
-        message:
-          "Server error."
-
+        message: "Server error."
       });
 
     }
@@ -985,10 +732,6 @@ router.post(
 
     try {
       
-      console.log(
-  "CUSTOMER LOGOUT REQUEST RECEIVED"
-);
-
       /*
       -------------------------------------------------
       GET AUTHORIZATION HEADER
@@ -1087,8 +830,6 @@ router.post(
           message:
             "Unable to verify logout session.",
 
-          error:
-            sessionError.message
 
         });
 
@@ -1186,8 +927,6 @@ router.post(
           message:
             "Supabase could not deactivate the customer session.",
 
-          error:
-            logoutError.message
 
         });
 
@@ -1310,8 +1049,6 @@ router.post(
         message:
           "Customer logout failed.",
 
-        error:
-          error.message
 
       });
 
@@ -1409,8 +1146,6 @@ router.get(
           authenticated: false,
           message:
             "Unable to verify customer session.",
-          error:
-            error.message
         });
 
       }
@@ -1438,9 +1173,19 @@ router.get(
       -------------------------------------------------
       */
 
+      /*
+        Same semantics as authenticate(): a missing,
+        null or garbled expires_at counts as EXPIRED
+        (new Date(null) is the epoch; garbage is NaN),
+        so this endpoint can never disagree with the
+        middleware about whether a session is valid.
+      */
+      const sessionExpiresAt =
+        new Date(session.expires_at);
+
       if (
-        session.expires_at &&
-        new Date(session.expires_at) <= new Date()
+        Number.isNaN(sessionExpiresAt.getTime()) ||
+        sessionExpiresAt <= new Date()
       ) {
 
         await supabase
@@ -1625,8 +1370,6 @@ async function authenticate(req, res, next) {
         message:
           "Unable to verify customer session.",
 
-        error:
-          sessionError.message
 
       });
 
@@ -1753,8 +1496,6 @@ async function authenticate(req, res, next) {
         message:
           "Unable to retrieve customer account.",
 
-        error:
-          customerError.message
 
       });
 
@@ -1849,31 +1590,47 @@ async function authenticate(req, res, next) {
     /*
     -------------------------------------------------
     UPDATE LAST ACTIVITY
+
+    Throttled to once per minute per session: this
+    used to fire an UPDATE on every authenticated
+    request (two extra database writes per API call).
     -------------------------------------------------
     */
 
-    const {
-      error: activityError
-    } = await supabase
-      .from("customer_sessions")
-      .update({
-
-        last_activity:
-          new Date().toISOString()
-
-      })
-      .eq(
-        "id",
-        session.id
-      );
+    const lastActivityAt = session.last_activity
+      ? new Date(session.last_activity).getTime()
+      : 0;
 
 
-    if (activityError) {
+    if (
+      Date.now() - lastActivityAt >=
+      60 * 1000
+    ) {
 
-      console.error(
-        "Authentication activity update error:",
-        activityError
-      );
+      const {
+        error: activityError
+      } = await supabase
+        .from("customer_sessions")
+        .update({
+
+          last_activity:
+            new Date().toISOString()
+
+        })
+        .eq(
+          "id",
+          session.id
+        );
+
+
+      if (activityError) {
+
+        console.error(
+          "Authentication activity update error:",
+          activityError
+        );
+
+      }
 
     }
 
@@ -1920,8 +1677,6 @@ async function authenticate(req, res, next) {
       message:
         "Customer authentication failed.",
 
-      error:
-        error.message
 
     });
 

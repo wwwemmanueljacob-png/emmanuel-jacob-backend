@@ -1,5 +1,8 @@
 import express from "express";
 import { supabase } from "../lib/supabase.js";
+import { authenticate } from "./customerAuth.js";
+import { authenticateAdmin } from "../middleware/adminAuth.js";
+import { rateLimit } from "../middleware/rateLimit.js";
 
 const router = express.Router();
 
@@ -10,6 +13,7 @@ const router = express.Router();
 
 router.get(
   "/api/support/customer/:customerId",
+  authenticate,
   async (req, res) => {
     try {
       const customerId = Number(req.params.customerId);
@@ -18,6 +22,13 @@ router.get(
         return res.status(400).json({
           success: false,
           message: "Invalid customer ID."
+        });
+      }
+
+      if (Number(req.customerId) !== customerId) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not allowed to view these support messages."
         });
       }
 
@@ -80,6 +91,11 @@ router.get(
 
 router.post(
   "/api/support/tickets",
+  rateLimit({
+    windowMs: 60 * 60 * 1000,
+    max: 10,
+    name: "support-ticket"
+  }),
   async (req, res) => {
     try {
 
@@ -267,6 +283,7 @@ router.post(
 
 router.get(
   "/api/admin/support-tickets",
+  authenticateAdmin,
   async (req, res) => {
 
     try {
@@ -340,6 +357,7 @@ router.get(
 
 router.put(
   "/api/admin/support-tickets/:id",
+  authenticateAdmin,
   async (req, res) => {
 
     try {

@@ -45,7 +45,6 @@ router.get("/", async (req, res) => {
       return res.status(500).json({
         success: false,
         message: "Failed to load savings deposits.",
-        error: error.message
       });
 
     }
@@ -67,7 +66,6 @@ router.get("/", async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to load savings deposits.",
-      error: error.message
     });
 
   }
@@ -110,7 +108,6 @@ router.get("/:id", async (req, res) => {
       return res.status(404).json({
         success: false,
         message: "Savings deposit not found.",
-        error: error.message
       });
 
     }
@@ -132,7 +129,6 @@ router.get("/:id", async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to load savings deposit.",
-      error: error.message
     });
 
   }
@@ -275,8 +271,6 @@ router.put("/:id/status", async (req, res) => {
         success: false,
         message:
           "Failed to update savings deposit.",
-        error:
-          updateError.message
       });
 
     }
@@ -475,8 +469,6 @@ router.put("/:id/status", async (req, res) => {
       success: false,
       message:
         "Failed to process savings deposit.",
-      error:
-        error.message
     });
 
   }

@@ -37,7 +37,6 @@ router.get("/", async (req, res) => {
       return res.status(500).json({
         success: false,
         message: "Failed to load deposits.",
-        error: error.message
       });
     }
 
@@ -52,7 +51,6 @@ router.get("/", async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Failed to load deposits.",
-      error: error.message
     });
   }
 });
@@ -207,7 +205,6 @@ router.post("/", async (req, res) => {
       return res.status(500).json({
         success: false,
         message: "Failed to record deposit.",
-        error: depositError.message
       });
     }
 
@@ -236,7 +233,6 @@ router.post("/", async (req, res) => {
         success: false,
         message:
           "Deposit was recorded, but customer balance could not be updated.",
-        error: balanceError.message
       });
     }
 
@@ -323,7 +319,6 @@ await notifyAdmin({
     res.status(500).json({
       success: false,
       message: "Failed to record deposit.",
-      error: error.message
     });
 
   }
@@ -358,7 +353,6 @@ router.get("/:id", async (req, res) => {
       return res.status(404).json({
         success: false,
         message: "Deposit not found.",
-        error: error.message
       });
     }
 
@@ -373,7 +367,6 @@ router.get("/:id", async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Failed to load deposit.",
-      error: error.message
     });
   }
 });

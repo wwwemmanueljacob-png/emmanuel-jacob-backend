@@ -80,8 +80,6 @@ router.get("/", async (req, res) => {
         message:
           "Failed to load active loans.",
 
-        error:
-          error.message
 
       });
 
@@ -111,8 +109,6 @@ router.get("/", async (req, res) => {
       message:
         "Failed to load active loans.",
 
-      error:
-        error.message
 
     });
 
@@ -207,8 +203,6 @@ router.get("/:id", async (req, res) => {
       message:
         "Failed to load active loan.",
 
-      error:
-        error.message
 
     });
 
@@ -471,8 +465,6 @@ router.post(
           message:
             "Unable to locate the approved loan record.",
 
-          error:
-            loanError.message
 
         });
 
@@ -584,8 +576,6 @@ router.post(
           message:
             "Failed to update customer balance.",
 
-          error:
-            balanceError.message
 
         });
 
@@ -630,8 +620,6 @@ router.post(
           message:
             "Customer balance was updated, but loan status could not be updated.",
 
-          error:
-            updateLoanError.message
 
         });
 
@@ -676,8 +664,6 @@ router.post(
           message:
             "Loan was disbursed, but application status could not be updated.",
 
-          error:
-            applicationUpdateError.message
 
         });
 
@@ -766,8 +752,6 @@ router.post(
           message:
             "Loan was updated, but the disbursement transaction could not be recorded.",
 
-          error:
-            transactionError.message
 
         });
 
@@ -903,8 +887,6 @@ router.post(
         message:
           "Failed to disburse loan.",
 
-        error:
-          error.message
 
       });
 

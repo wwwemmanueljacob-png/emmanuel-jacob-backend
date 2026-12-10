@@ -2,6 +2,7 @@ import express from "express";
 import { supabase } from "../lib/supabase.js";
 import { notifyCustomer } from "../lib/notifications.js";
 import { authenticate } from "./customerAuth.js";
+import { authenticateAdmin } from "../middleware/adminAuth.js";
 
 const router = express.Router();
 
@@ -117,7 +118,6 @@ router.post(
         return res.status(500).json({
           success: false,
           message: "Unable to verify customer.",
-          error: customerError.message
         });
 
       }
@@ -178,7 +178,6 @@ router.post(
           success: false,
           message:
             "Unable to check existing applications.",
-          error: existingError.message
         });
 
       }
@@ -294,7 +293,6 @@ router.post(
           success: false,
           message:
             "Unable to submit loan application.",
-          error: error.message
         });
 
       }
@@ -357,8 +355,6 @@ router.post(
         message:
           "Server error while submitting loan application.",
 
-        error:
-          error.message
 
       });
 
@@ -416,8 +412,6 @@ router.get(
           message:
             "Unable to retrieve loan applications.",
 
-          error:
-            error.message
 
         });
 
@@ -442,8 +436,6 @@ router.get(
         message:
           "Server error.",
 
-        error:
-          error.message
 
       });
 
@@ -468,6 +460,7 @@ Retrieves applications for a specified customer ID.
 
 router.get(
   "/api/loans/customer/:customerId",
+  authenticateAdmin,
   async (req, res) => {
 
     try {
@@ -504,8 +497,6 @@ router.get(
           message:
             "Unable to retrieve loan applications.",
 
-          error:
-            error.message
 
         });
 
@@ -530,8 +521,6 @@ router.get(
         message:
           "Server error.",
 
-        error:
-          error.message
 
       });
 
@@ -606,8 +595,6 @@ router.get(
           message:
             "Unable to retrieve your loans.",
 
-          error:
-            loansError.message
 
         });
 
@@ -690,8 +677,6 @@ router.get(
           message:
             "Unable to retrieve your repayment schedules.",
 
-          error:
-            schedulesError.message
 
         });
 
@@ -757,8 +742,6 @@ router.get(
         message:
           "Server error while retrieving loans.",
 
-        error:
-          error.message
 
       });
 

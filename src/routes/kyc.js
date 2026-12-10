@@ -1,5 +1,6 @@
 import express from "express";
 import { supabase } from "../lib/supabase.js";
+import { authenticate } from "./customerAuth.js";
 
 const router = express.Router();
 
@@ -10,6 +11,7 @@ const router = express.Router();
 
 router.get(
   "/api/kyc/customer/:customerId",
+  authenticate,
   async (req, res) => {
     try {
       const customerId = Number(req.params.customerId);
@@ -18,6 +20,13 @@ router.get(
         return res.status(400).json({
           success: false,
           message: "Invalid customer ID."
+        });
+      }
+
+      if (Number(req.customerId) !== customerId) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not allowed to view this customer's KYC data."
         });
       }
 

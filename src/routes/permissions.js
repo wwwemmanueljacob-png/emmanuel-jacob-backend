@@ -68,8 +68,6 @@ router.get(
                     success: false,
                     message:
                         "Unable to load permissions.",
-                    error:
-                        error.message
                 });
 
             }
@@ -98,8 +96,6 @@ router.get(
                 message:
                     "Permissions could not be loaded.",
 
-                error:
-                    error.message
 
             });
 
@@ -178,8 +174,6 @@ router.get(
                     success: false,
                     message:
                         "Unable to load role permissions.",
-                    error:
-                        error.message
                 });
 
             }
@@ -210,8 +204,6 @@ router.get(
                 message:
                     "Role permissions could not be loaded.",
 
-                error:
-                    error.message
 
             });
 
@@ -273,8 +265,6 @@ router.get(
                     success: false,
                     message:
                         "Unable to load administrators.",
-                    error:
-                        error.message
                 });
 
             }
@@ -303,8 +293,6 @@ router.get(
                 message:
                     "Administrators could not be loaded.",
 
-                error:
-                    error.message
 
             });
 

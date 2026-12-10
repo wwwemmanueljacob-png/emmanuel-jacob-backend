@@ -1,5 +1,6 @@
 import express from "express";
 import { supabase } from "../lib/supabase.js";
+import { authenticate } from "./customerAuth.js";
 
 const router = express.Router();
 
@@ -11,6 +12,7 @@ const router = express.Router();
 
 router.get(
   "/customer/:customerId",
+  authenticate,
   async (req, res) => {
 
     try {
@@ -27,6 +29,20 @@ router.get(
 
           message:
             "Invalid customer ID."
+
+        });
+
+      }
+
+
+      if (Number(req.customerId) !== customerId) {
+
+        return res.status(403).json({
+
+          success: false,
+
+          message:
+            "You are not allowed to view this customer's KYC data."
 
         });
 
@@ -123,6 +139,7 @@ router.get(
 
 router.post(
   "/customer/:customerId",
+  authenticate,
   async (req, res) => {
 
     try {
@@ -139,6 +156,20 @@ router.post(
 
           message:
             "Invalid customer ID."
+
+        });
+
+      }
+
+
+      if (Number(req.customerId) !== customerId) {
+
+        return res.status(403).json({
+
+          success: false,
+
+          message:
+            "You can only submit KYC documents for your own account."
 
         });
 
@@ -253,8 +284,6 @@ router.post(
           message:
             "Unable to submit KYC document.",
 
-          error:
-            error.message
 
         });
 
@@ -287,8 +316,6 @@ router.post(
         message:
           "Server error while submitting KYC document.",
 
-        error:
-          error.message
 
       });
 

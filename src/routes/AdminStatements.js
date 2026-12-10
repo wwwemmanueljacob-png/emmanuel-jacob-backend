@@ -53,8 +53,6 @@ router.get("/", async (req, res) => {
         message:
           "Failed to load statements.",
 
-        error:
-          error.message
 
       });
 
@@ -84,8 +82,6 @@ router.get("/", async (req, res) => {
       message:
         "Failed to load statements.",
 
-      error:
-        error.message
 
     });
 
@@ -170,8 +166,6 @@ router.get("/:id", async (req, res) => {
       message:
         "Failed to load statement.",
 
-      error:
-        error.message
 
     });
 

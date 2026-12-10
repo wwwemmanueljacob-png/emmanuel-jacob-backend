@@ -501,8 +501,6 @@ router.post(
                 message:
                     "Unable to process transfer.",
 
-                error:
-                    error.message
 
             });
 

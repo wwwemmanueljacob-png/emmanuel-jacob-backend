@@ -56,8 +56,6 @@ router.get(
           message:
             "Failed to load deposit requests.",
 
-          error:
-            error.message
 
         });
 
@@ -88,8 +86,6 @@ router.get(
         message:
           "Failed to load deposit requests.",
 
-        error:
-          error.message
 
       });
 

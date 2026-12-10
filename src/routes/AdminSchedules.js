@@ -47,8 +47,6 @@ router.get("/", async (req, res) => {
         success: false,
         message:
           "Failed to retrieve repayment schedules",
-        error:
-          error.message
       });
 
     }
@@ -70,8 +68,6 @@ router.get("/", async (req, res) => {
       success: false,
       message:
         "Server error",
-      error:
-        error.message
     });
 
   }

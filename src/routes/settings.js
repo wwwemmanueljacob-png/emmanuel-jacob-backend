@@ -1,5 +1,6 @@
 import express from "express";
 import { supabase } from "../lib/supabase.js";
+import { authenticateAdmin } from "../middleware/adminAuth.js";
 
 const router = express.Router();
 
@@ -8,7 +9,10 @@ const router = express.Router();
    GET SYSTEM SETTINGS
 ========================================================= */
 
-router.get("/api/settings", async (req, res) => {
+router.get(
+  "/api/settings",
+  authenticateAdmin,
+  async (req, res) => {
 
     try {
 
@@ -72,7 +76,10 @@ router.get("/api/settings", async (req, res) => {
    CREATE SYSTEM SETTING
 ========================================================= */
 
-router.post("/api/settings", async (req, res) => {
+router.post(
+  "/api/settings",
+  authenticateAdmin,
+  async (req, res) => {
 
     try {
 
@@ -170,7 +177,10 @@ router.post("/api/settings", async (req, res) => {
    UPDATE SYSTEM SETTING
 ========================================================= */
 
-router.put("/api/settings/:id", async (req, res) => {
+router.put(
+  "/api/settings/:id",
+  authenticateAdmin,
+  async (req, res) => {
 
     try {
 
@@ -298,7 +308,10 @@ router.put("/api/settings/:id", async (req, res) => {
    DELETE SYSTEM SETTING
 ========================================================= */
 
-router.delete("/api/settings/:id", async (req, res) => {
+router.delete(
+  "/api/settings/:id",
+  authenticateAdmin,
+  async (req, res) => {
 
     try {
 

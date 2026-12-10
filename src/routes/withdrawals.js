@@ -220,7 +220,6 @@ router.post(
           success: false,
           message:
             "Unable to create withdrawal request.",
-          error: withdrawalError.message
         });
 
       }
@@ -252,7 +251,6 @@ router.post(
         success: false,
         message:
           "Unable to process withdrawal request.",
-        error: error.message
       });
 
     }
@@ -352,8 +350,6 @@ router.get(
           message:
             "Unable to load withdrawal history.",
 
-          error:
-            error.message
 
         });
 
@@ -383,8 +379,6 @@ router.get(
         message:
           "Unable to load withdrawal history.",
 
-        error:
-          error.message
 
       });
 

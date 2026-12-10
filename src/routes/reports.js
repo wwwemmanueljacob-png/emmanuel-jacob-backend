@@ -1,5 +1,6 @@
 import express from "express";
 import { supabase } from "../lib/supabase.js";
+import { authenticateAdmin } from "../middleware/adminAuth.js";
 
 const router = express.Router();
 
@@ -7,7 +8,10 @@ const router = express.Router();
    REPORTS
 ========================================================= */
 
-router.get("/api/admin/reports/:type", async (req, res) => {
+router.get(
+  "/api/admin/reports/:type",
+  authenticateAdmin,
+  async (req, res) => {
 
     try {
 

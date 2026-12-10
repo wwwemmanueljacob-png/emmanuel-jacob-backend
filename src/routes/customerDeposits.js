@@ -158,8 +158,6 @@ router.post(
           success: false,
           message:
             "Unable to create deposit request.",
-          error:
-            depositRequestError.message
         });
 
       }
@@ -191,8 +189,6 @@ router.post(
         success: false,
         message:
           "Unable to process deposit request.",
-        error:
-          error.message
       });
 
     }

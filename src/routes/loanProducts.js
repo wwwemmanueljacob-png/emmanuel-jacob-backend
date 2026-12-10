@@ -1,5 +1,6 @@
 import express from "express";
 import { supabase } from "../lib/supabase.js";
+import { authenticateAdmin } from "../middleware/adminAuth.js";
 
 const router = express.Router();
 
@@ -8,7 +9,10 @@ const router = express.Router();
    GET ALL LOAN PRODUCTS
 ========================================================= */
 
-router.get("/", async (req, res) => {
+router.get(
+  "/",
+  authenticateAdmin,
+  async (req, res) => {
 
     try {
 
@@ -65,7 +69,10 @@ router.get("/", async (req, res) => {
    CREATE LOAN PRODUCT
 ========================================================= */
 
-router.post("/", async (req, res) => {
+router.post(
+  "/",
+  authenticateAdmin,
+  async (req, res) => {
 
     try {
 
@@ -212,7 +219,10 @@ router.post("/", async (req, res) => {
    UPDATE LOAN PRODUCT
 ========================================================= */
 
-router.put("/:id", async (req, res) => {
+router.put(
+  "/:id",
+  authenticateAdmin,
+  async (req, res) => {
 
     try {
 

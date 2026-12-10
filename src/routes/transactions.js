@@ -2,6 +2,7 @@ import express from "express";
 import crypto from "crypto";
 import { supabase } from "../lib/supabase.js";
 import { authenticate } from "./customerAuth.js";
+import { authenticateAdmin } from "../middleware/adminAuth.js";
 
 const router = express.Router();
 
@@ -184,6 +185,7 @@ router.get(
 
 router.get(
   "/api/transactions/:id",
+  authenticateAdmin,
   async (req, res) => {
 
     try {
@@ -260,6 +262,7 @@ router.get(
 
 router.post(
   "/api/transactions",
+  authenticateAdmin,
   async (req, res) => {
 
     try {

@@ -14,7 +14,6 @@ router.get("/api/test-supabase", async (req, res) => {
       return res.status(500).json({
         success: false,
         message: "Supabase connection failed",
-        error: error.message
       });
     }
 
@@ -28,7 +27,6 @@ router.get("/api/test-supabase", async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Supabase connection failed",
-      error: error.message
     });
   }
 });

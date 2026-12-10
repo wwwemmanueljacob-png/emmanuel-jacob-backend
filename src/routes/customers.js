@@ -4,6 +4,14 @@ import multer from "multer";
 import crypto from "crypto";
 import { supabase } from "../lib/supabase.js";
 import { requirePermission } from "../middleware/permissions.js";
+import { authenticateAdmin } from "../middleware/adminAuth.js";
+import { authenticate } from "./customerAuth.js";
+import { rateLimit } from "../middleware/rateLimit.js";
+import {
+  normalizeEmail,
+  normalizePhone,
+  emailMatchPattern
+} from "../lib/normalize.js";
 
 const router = express.Router();
 
@@ -62,6 +70,11 @@ POST /api/customers/register
 */
 router.post(
   "/api/customers/register",
+  rateLimit({
+    windowMs: 60 * 60 * 1000,
+    max: 10,
+    name: "customer-register"
+  }),
   upload.single("kyc_file"),
   async (req, res) => {
 
@@ -110,6 +123,35 @@ router.post(
       }
 
 
+      if (
+        String(password).length < 8
+      ) {
+
+        return res.status(400).json({
+          success: false,
+          message:
+            "Password must be at least 8 characters long"
+        });
+
+      }
+
+
+      /*
+        Normalize contact fields.
+
+        Emails are stored lowercase/trimmed because
+        login looks them up lowercased — without this,
+        a customer registering "Amara@example.com"
+        could never log in. Phones are trimmed so the
+        stored value matches the login lookup.
+      */
+      const normalizedEmail =
+        normalizeEmail(email);
+
+      const normalizedPhone =
+        normalizePhone(phone);
+
+
       /*
       -----------------------------------------------------
       KYC VALIDATION
@@ -150,6 +192,58 @@ router.post(
 
 
       /*
+        Only accept real document types. The mimetype is
+        client supplied, so it is checked against BOTH
+        the declared type and the file extension.
+      */
+      const allowedKycMimeTypes = [
+        "application/pdf",
+        "image/jpeg",
+        "image/jpg",
+        "image/png"
+      ];
+
+      const allowedKycExtensions = [
+        ".pdf",
+        ".jpg",
+        ".jpeg",
+        ".png"
+      ];
+
+      const originalName =
+        String(
+          kyc_file.originalname || ""
+        ).toLowerCase();
+
+      const lastDotIndex =
+        originalName.lastIndexOf(".");
+
+      const kycExtension =
+        lastDotIndex > -1
+          ? originalName.slice(lastDotIndex)
+          : "";
+
+      if (
+        !allowedKycMimeTypes.includes(
+          String(
+            kyc_file.mimetype || ""
+          ).toLowerCase()
+        ) ||
+        !allowedKycExtensions.includes(
+          kycExtension
+        )
+      ) {
+
+        return res.status(400).json({
+          success: false,
+          message:
+            "KYC document must be a PDF, JPG or PNG file."
+        });
+
+      }
+
+
+      /*
       -----------------------------------------------------
       CHECK WHETHER EMAIL ALREADY EXISTS
       -----------------------------------------------------
@@ -161,7 +255,8 @@ router.post(
       } = await supabase
         .from("customers")
         .select("id")
-        .eq("email", email)
+        .ilike("email", emailMatchPattern(email))
+        .limit(1)
         .maybeSingle();
 
 
@@ -171,8 +266,6 @@ router.post(
           success: false,
           message:
             "Unable to check customer email",
-          error:
-            emailError.message
         });
 
       }
@@ -201,7 +294,8 @@ router.post(
       } = await supabase
         .from("customers")
         .select("id")
-        .eq("phone", phone)
+        .eq("phone", normalizedPhone)
+        .limit(1)
         .maybeSingle();
 
 
@@ -211,8 +305,6 @@ router.post(
           success: false,
           message:
             "Unable to check customer phone",
-          error:
-            phoneError.message
         });
 
       }
@@ -250,8 +342,8 @@ router.post(
         .insert([
           {
             full_name,
-            email,
-            phone,
+            email: normalizedEmail,
+            phone: normalizedPhone,
             hash_password,
             balance: 0,
             address:
@@ -318,8 +410,6 @@ router.post(
           success: false,
           message:
             "Customer registration failed",
-          error:
-            error.message
         });
 
       }
@@ -366,12 +456,29 @@ router.post(
           uploadError
         );
 
+        /*
+          Compensating rollback: do not leave a customer
+          row behind when its required KYC document could
+          not be stored — the whole registration can then
+          simply be retried.
+        */
+        const { error: cleanupError } =
+          await supabase
+            .from("customers")
+            .delete()
+            .eq("id", data.id);
+
+        if (cleanupError) {
+          console.error(
+            "REGISTER ROLLBACK ERROR:",
+            cleanupError
+          );
+        }
+
         return res.status(500).json({
           success: false,
           message:
-            "Customer created, but KYC document upload failed",
-          error:
-            uploadError.message
+            "Registration failed because the KYC document could not be uploaded. Please try again.",
         });
 
       }
@@ -417,12 +524,47 @@ router.post(
           kycError
         );
 
+        /*
+          Compensating rollback: remove the uploaded
+          document and the customer row so registration
+          does not half-succeed.
+        */
+        try {
+          const { error: storageCleanupError } =
+            await supabase.storage
+              .from("kyc-documents")
+              .remove([filePath]);
+
+          if (storageCleanupError) {
+            console.warn(
+              "REGISTER CLEANUP: could not remove uploaded KYC file:",
+              storageCleanupError.message
+            );
+          }
+        } catch (cleanupError) {
+          console.warn(
+            "REGISTER CLEANUP: storage cleanup failed:",
+            cleanupError
+          );
+        }
+
+        const { error: customerCleanupError } =
+          await supabase
+            .from("customers")
+            .delete()
+            .eq("id", data.id);
+
+        if (customerCleanupError) {
+          console.error(
+            "REGISTER ROLLBACK ERROR:",
+            customerCleanupError
+          );
+        }
+
         return res.status(500).json({
           success: false,
           message:
-            "Customer created, but KYC record could not be saved",
-          error:
-            kycError.message
+            "Registration failed because the KYC record could not be saved. Please try again.",
         });
 
       }
@@ -453,7 +595,9 @@ router.post(
         );
 
       const ipAddress =
-        req.headers["x-forwarded-for"] ||
+        req.headers["x-forwarded-for"]
+          ?.split(",")[0]
+          ?.trim() ||
         req.socket.remoteAddress ||
         null;
 
@@ -510,12 +654,64 @@ router.post(
           sessionError
         );
 
+
+        /*
+          Compensating rollback: a registration that
+          cannot issue a session must not leave a
+          half-created account behind (the next
+          attempt would hit "email already exists"
+          with no way to log in).
+        */
+        if (kyc?.id) {
+
+          await supabase
+            .from("customer_kyc")
+            .delete()
+            .eq("id", kyc.id);
+
+        }
+
+
+        if (kyc?.storage_path) {
+
+          try {
+
+            await supabase.storage
+              .from("customer-kyc-documents")
+              .remove([kyc.storage_path]);
+
+          } catch {
+            /* best-effort cleanup */
+          }
+
+        }
+
+
+        if (data?.id) {
+
+          const { error: rollbackError } =
+            await supabase
+              .from("customers")
+              .delete()
+              .eq("id", data.id);
+
+
+          if (rollbackError) {
+
+            console.error(
+              "Customer rollback error during registration:",
+              rollbackError
+            );
+
+          }
+
+        }
+
+
         return res.status(500).json({
           success: false,
           message:
-            "Customer and KYC created, but customer session could not be created",
-          error:
-            sessionError.message
+            "Registration failed because the session could not be created. Please try again.",
         });
 
       }
@@ -539,8 +735,6 @@ router.post(
         success: false,
         message:
           "Server error",
-        error:
-          error.message
       });
 
     }
@@ -557,12 +751,30 @@ GET /api/customers/:id
 */
 router.get(
   "/api/customers/:id",
+  authenticate,
   async (req, res) => {
 
     try {
 
       const { id } =
         req.params;
+
+      /*
+        Customers may only read their own record.
+        Admins use /api/admin/customers instead.
+      */
+      if (
+        String(req.customerId) !==
+        String(id)
+      ) {
+
+        return res.status(403).json({
+          success: false,
+          message:
+            "You are not allowed to view this customer record."
+        });
+
+      }
 
 
       const {
@@ -581,8 +793,6 @@ router.get(
           success: false,
           message:
             "Failed to retrieve customer",
-          error:
-            error.message
         });
 
       }
@@ -612,8 +822,6 @@ router.get(
         success: false,
         message:
           "Server error",
-        error:
-          error.message
       });
 
     }
@@ -630,6 +838,7 @@ GET /api/customers/account/:accountNumber
 */
 router.get(
   "/api/customers/account/:accountNumber",
+  authenticateAdmin,
   async (req, res) => {
 
     try {
@@ -658,8 +867,6 @@ router.get(
           success: false,
           message:
             "Failed to retrieve customer",
-          error:
-            error.message
         });
 
       }
@@ -689,8 +896,6 @@ router.get(
         success: false,
         message:
           "Server error",
-        error:
-          error.message
       });
 
     }
@@ -707,6 +912,7 @@ PUT /api/customers/:id
 */
 router.put(
   "/api/customers/:id",
+  authenticateAdmin,
   async (req, res) => {
 
     try {
@@ -772,8 +978,6 @@ router.put(
           success: false,
           message:
             "Customer update failed",
-          error:
-            error.message
         });
 
       }
@@ -794,8 +998,6 @@ router.put(
         success: false,
         message:
           "Server error",
-        error:
-          error.message
       });
 
     }
@@ -812,6 +1014,7 @@ GET /api/customers
 */
 router.get(
   "/api/customers",
+  authenticateAdmin,
   requirePermission("customers.view"),
   async (req, res) => {
 
@@ -864,8 +1067,6 @@ router.get(
           success: false,
           message:
             "Failed to retrieve customers",
-          error:
-            error.message
         });
 
       }
@@ -886,8 +1087,6 @@ router.get(
         success: false,
         message:
           "Server error",
-        error:
-          error.message
       });
 
     }
@@ -904,6 +1103,7 @@ DELETE /api/customers/:id
 */
 router.delete(
   "/api/customers/:id",
+  authenticateAdmin,
   async (req, res) => {
 
     try {
@@ -926,8 +1126,6 @@ router.delete(
           success: false,
           message:
             "Customer deletion failed",
-          error:
-            error.message
         });
 
       }
@@ -946,8 +1144,6 @@ router.delete(
         success: false,
         message:
           "Server error",
-        error:
-          error.message
       });
 
     }
