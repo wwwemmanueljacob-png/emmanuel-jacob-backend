@@ -153,6 +153,41 @@ router.post(
 
 
       /*
+        Format validation: presence was checked above;
+        these reject obvious garbage before it reaches
+        the database (and before duplicate checks run).
+      */
+      if (
+        !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(
+          normalizedEmail
+        )
+      ) {
+
+        return res.status(400).json({
+          success: false,
+          message:
+            "Please enter a valid email address."
+        });
+
+      }
+
+
+      if (
+        !/^\+?[0-9][0-9\s\-()]{6,19}$/.test(
+          normalizedPhone
+        )
+      ) {
+
+        return res.status(400).json({
+          success: false,
+          message:
+            "Please enter a valid phone number."
+        });
+
+      }
+
+
+      /*
       -----------------------------------------------------
       KYC VALIDATION
       -----------------------------------------------------

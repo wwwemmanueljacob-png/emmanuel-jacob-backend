@@ -18,14 +18,34 @@ const MAX_BUCKETS = 10000;
 
 
 function clientKey(req) {
+
   const forwarded =
     req.headers["x-forwarded-for"];
 
   if (typeof forwarded === "string" && forwarded) {
-    return forwarded.split(",")[0].trim();
+
+    const hops = forwarded
+      .split(",")
+      .map(value => value.trim())
+      .filter(Boolean);
+
+    if (hops.length) {
+
+      /*
+        The nearest proxy APPENDS the client address it
+        observed, so the right-most entry is the real
+        client. The left-most (used previously) can be
+        forged by the client to rotate keys on every
+        request and bypass rate limiting entirely.
+      */
+      return hops[hops.length - 1];
+
+    }
+
   }
 
   return (
+    req.ip ||
     req.socket?.remoteAddress ||
     "unknown"
   );

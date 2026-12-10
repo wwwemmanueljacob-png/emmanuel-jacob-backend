@@ -9,6 +9,7 @@ import "dotenv/config";
 
 import express from "express";
 import cors from "cors";
+import compression from "compression";
 import crypto from "crypto";
 
 import { supabase } from "./lib/supabase.js";
@@ -73,6 +74,21 @@ const app = express();
 
 /* Do not advertise the framework in response headers. */
 app.disable("x-powered-by");
+
+/*
+  Railway terminates TLS and proxies requests from a
+  single hop. Trusting exactly that hop makes req.ip
+  the real client IP (derived from the X-Forwarded-For
+  entry appended by Railway) instead of a value the
+  client could forge.
+*/
+app.set("trust proxy", 1);
+
+/*
+  GZIP compression for compressible responses —
+  typical JSON payloads shrink by 70-80%.
+*/
+app.use(compression());
 
 const PORT = process.env.PORT || 3000;
 
@@ -157,6 +173,24 @@ app.use((req, res, next) => {
   res.setHeader(
     "Cross-Origin-Opener-Policy",
     "same-origin"
+  );
+  res.setHeader(
+    "Strict-Transport-Security",
+    "max-age=31536000; includeSubDomains"
+  );
+  res.setHeader(
+    "Permissions-Policy",
+    "camera=(), microphone=(), geolocation=()"
+  );
+  /*
+    The API only serves JSON, so a deny-everything
+    policy is safe: it cannot affect other pages that
+    call the API (their own document policy governs
+    those requests).
+  */
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
   );
   next();
 });
