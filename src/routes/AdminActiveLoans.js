@@ -86,12 +86,180 @@ router.get("/", async (req, res) => {
     }
 
 
+    /* =====================================
+       RECONCILE WITH THE LOANS TABLE
+       The loans table owns the real
+       disbursement state. If an application
+       row still says APPROVED after its loan
+       went out, report DISBURSED so the
+       dashboard cannot offer the action again.
+    ===================================== */
+
+    const rows = Array.isArray(data) ? data : [];
+
+
+    /* addresses "the system still shows the old state" */
+    const DISBURSED_STATES = [
+      "DISBURSED",
+      "ACTIVE",
+      "COMPLETED"
+    ];
+
+
+    let loanRows = [];
+
+    if (rows.length) {
+
+      const { data: loans, error: loansError } =
+        await supabase
+
+          .from("loans")
+
+          .select(
+            "id, application_id, customer_id, loan_amount, loan_status"
+          )
+
+          .limit(5000);
+
+
+      if (loansError) {
+
+        console.error(
+          "Active loan reconciliation warning:",
+          loansError
+        );
+
+      } else {
+
+        loanRows = Array.isArray(loans) ? loans : [];
+
+      }
+
+    }
+
+
+    /*
+      A loan is tied to its application either by
+      application_id when the column is populated,
+      or by the customer + amount pair the
+      disbursement handler used to locate it.
+    */
+
+    const findLoanForApplication = (application) =>
+      loanRows.find((loan) => {
+
+        if (
+          loan.application_id != null &&
+          Number(loan.application_id) === Number(application.id)
+        ) {
+
+          return true;
+
+        }
+
+        if (
+          Number(loan.id) === Number(application.id)
+        ) {
+
+          return true;
+
+        }
+
+        return (
+          Number(loan.customer_id) === Number(application.customer_id) &&
+          Number(loan.loan_amount) === Number(application.amount)
+        );
+
+      }) || null;
+
+
+    const reconciled = rows.map((application) => {
+
+      const status = String(application.status || "")
+        .trim()
+        .toUpperCase();
+
+
+      /* anything already past approval is reported as-is */
+      if (DISBURSED_STATES.includes(status)) {
+
+        return application;
+
+      }
+
+
+      if (status !== "APPROVED") {
+
+        return application;
+
+      }
+
+
+      const match = findLoanForApplication(application);
+
+      if (!match) {
+
+        return application;
+
+      }
+
+
+      const loanStatus = String(match.loan_status || "")
+        .trim()
+        .toUpperCase();
+
+
+      if (!DISBURSED_STATES.includes(loanStatus)) {
+
+        return application;
+
+      }
+
+
+      return {
+        ...application,
+        status: "DISBURSED",
+        loan_status: loanStatus,
+        loan_id: match.id,
+        disbursed: true
+      };
+
+    });
+
+
+    /*
+      Persist the repair so the customer portal,
+      the admin application list and the next
+      statistics read all see the same state.
+    */
+
+    const staleRows = reconciled.filter(
+      (row, index) =>
+        row.status === "DISBURSED" &&
+        String(rows[index]?.status || "").trim().toUpperCase() !== "DISBURSED"
+    );
+
+
+    if (staleRows.length) {
+
+      await Promise.all(
+        staleRows.map((row) =>
+          supabase
+            .from("loan_applications")
+            .update({ status: "DISBURSED" })
+            .eq("id", row.id)
+        )
+      );
+
+    }
+
+
     res.json({
 
       success: true,
 
       activeLoans:
-        data || []
+        reconciled
 
     });
 
@@ -507,12 +675,43 @@ router.post(
         )
       ) {
 
+        /*
+          The money left the business in an earlier
+          request, so make sure the application record
+          agrees before answering. Without this the
+          application can still report its previous
+          state (APPROVED) after a successful
+          disbursement and the dashboard keeps
+          offering the action again.
+        */
+
+        await supabase
+
+          .from("loan_applications")
+
+          .update({
+            status: "DISBURSED"
+          })
+
+          .eq("id", applicationId)
+
+          .neq("status", "DISBURSED");
+
+
         return res.status(400).json({
 
           success: false,
 
+          code: "ALREADY_DISBURSED",
+
           message:
-            "This loan has already been disbursed."
+            "This loan has already been disbursed.",
+
+          loanStatus: loanStatus,
+
+          applicationId: applicationId,
+
+          loanId: loan.id
 
         });
 
@@ -587,6 +786,7 @@ router.post(
       ===================================== */
 
       const {
+        data: updatedLoanRows,
         error: updateLoanError
       } =
         await supabase
@@ -603,7 +803,20 @@ router.post(
           .eq(
             "id",
             loan.id
-          );
+          )
+
+          /* only one request may win the transition */
+          .not(
+            "loan_status",
+            "in",
+            `(${[
+              "DISBURSED",
+              "ACTIVE",
+              "COMPLETED"
+            ].join(",")})`
+          )
+
+          .select("id, loan_status");
 
 
       if (updateLoanError) {
@@ -626,11 +839,62 @@ router.post(
       }
 
 
+      /*
+        No row updated means another request moved this
+        loan out of its pre-disbursement state between
+        the read and the write. Undo the balance credit
+        so the money is never paid out twice.
+      */
+
+      if (
+        Array.isArray(updatedLoanRows) &&
+        updatedLoanRows.length === 0
+      ) {
+
+        await supabase
+
+          .from("customers")
+
+          .update({
+            balance: balanceBefore
+          })
+
+          .eq("id", customerId);
+
+
+        await supabase
+
+          .from("loan_applications")
+
+          .update({
+            status: "DISBURSED"
+          })
+
+          .neq("status", "DISBURSED")
+
+          .eq("id", applicationId);
+
+
+        return res.status(400).json({
+
+          success: false,
+
+          code: "ALREADY_DISBURSED",
+
+          message:
+            "This loan has already been disbursed."
+
+        });
+
+      }
+
+
       /* =====================================
          10. UPDATE APPLICATION STATUS
       ===================================== */
 
       const {
+        data: updatedApplicationRows,
         error: applicationUpdateError
       } =
         await supabase
@@ -647,7 +911,18 @@ router.post(
           .eq(
             "id",
             applicationId
-          );
+          )
+
+          .not(
+            "status",
+            "in",
+            `(${[
+              "DISBURSED",
+              "ACTIVE"
+            ].join(",")})`
+          )
+
+          .select("id, status");
 
 
       if (applicationUpdateError) {
@@ -666,6 +941,46 @@ router.post(
 
 
         });
+
+      }
+
+
+      /*
+        Verify the application really is DISBURSED now.
+        If the conditional update matched nothing the
+        disbursement still succeeded (the loan and the
+        customer balance are already committed), so make
+        a second unconditional attempt rather than
+        leaving a stale APPROVED status behind.
+      */
+
+      if (
+        Array.isArray(updatedApplicationRows) &&
+        updatedApplicationRows.length === 0
+      ) {
+
+        const {
+          error: forceApplicationError
+        } =
+          await supabase
+
+            .from("loan_applications")
+
+            .update({
+              status: "DISBURSED"
+            })
+
+            .eq("id", applicationId);
+
+
+        if (forceApplicationError) {
+
+          console.error(
+            "Application status force-update error:",
+            forceApplicationError
+          );
+
+        }
 
       }
 
