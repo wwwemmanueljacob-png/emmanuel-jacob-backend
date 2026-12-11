@@ -2093,6 +2093,67 @@ app.put(
 
 
       /* =====================================
+         STATE GUARD / IDEMPOTENCY
+      =====================================
+
+        An application that is already APPROVED must
+        never be approved a second time: re-approval
+        used to re-run the whole flow (fresh
+        notifications, audit entries and reviewed_at
+        resets) while the UI kept offering the button.
+      */
+      if (
+        String(oldStatus || "")
+          .trim()
+          .toUpperCase() === "APPROVED"
+      ) {
+
+        if (normalizedStatus === "APPROVED") {
+
+          const { data: approvedLoan } =
+            await supabase
+              .from("loans")
+              .select(
+                "id, loan_status, total_amount, due_date"
+              )
+              .eq(
+                "customer_id",
+                existingApplication.customer_id
+              )
+              .eq(
+                "loan_amount",
+                Number(existingApplication.amount)
+              )
+              .eq(
+                "application_date",
+                existingApplication.created_at
+              )
+              .limit(1)
+              .maybeSingle();
+
+
+          return res.json({
+            success: true,
+            already_approved: true,
+            message:
+              "This loan application has already been approved.",
+            application: existingApplication,
+            loan: approvedLoan || null
+          });
+
+        }
+
+
+        return res.status(409).json({
+          success: false,
+          message:
+            "This application is already approved and its loan exists — its status cannot be changed."
+        });
+
+      }
+
+
+      /* =====================================
          NON-APPROVAL STATUS
       ===================================== */
 
