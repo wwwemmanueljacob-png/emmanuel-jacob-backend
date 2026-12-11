@@ -3152,6 +3152,869 @@ try {
    ADMIN STATISTICS — SUPABASE
 ========================================= */
 
+/* =========================================================
+   PERIOD BREAKDOWNS — daily / weekly / monthly / annual
+   ---------------------------------------------------------
+   Built from the rows already loaded for /admin/statistics,
+   so the Reports Center gets every breakdown without extra
+   database round-trips.
+
+   Dates are bucketed in the business timezone (default
+   Africa/Blantyre, override with STATISTICS_TIMEZONE) so a
+   payment made just after midnight lands on the right day.
+========================================================= */
+
+function buildPeriodBreakdown({
+
+  customers: customersData = [],
+
+  applications: applicationsData = [],
+
+  loans: loansData = [],
+
+  repayments: repaymentsData = [],
+
+  deposits: depositsData = [],
+
+  withdrawals: withdrawalsData = [],
+
+  now = new Date()
+
+} = {}) {
+
+  const businessTimezone =
+
+    process.env.STATISTICS_TIMEZONE ||
+
+    "Africa/Blantyre";
+
+
+  /* ---------- helpers ---------- */
+
+  const number =
+
+    value =>
+
+      Number(value || 0);
+
+
+  const status =
+
+    value =>
+
+      String(value || "")
+
+        .trim()
+
+        .toLowerCase();
+
+
+  const pad =
+
+    value =>
+
+      String(value).padStart(2, "0");
+
+
+  /* ---------- timezone-aware parts ---------- */
+
+  const partsFormatter =
+
+    new Intl.DateTimeFormat(
+
+      "en-GB",
+
+      {
+
+        timeZone: businessTimezone,
+
+        year: "numeric",
+
+        month: "2-digit",
+
+        day: "2-digit"
+
+      }
+
+    );
+
+
+  const partsOf = date => {
+
+    const parts =
+
+      partsFormatter.formatToParts(date);
+
+    const find = type =>
+
+      Number(
+
+        parts.find(item => item.type === type)?.value
+
+      );
+
+
+    return {
+
+      year: find("year"),
+
+      month: find("month"),
+
+      day: find("day")
+
+    };
+
+  };
+
+
+  /* ---------- date keys ---------- */
+
+  const dayKey = date => {
+
+    const { year, month, day } = partsOf(date);
+
+    return `${year}-${pad(month)}-${pad(day)}`;
+
+  };
+
+
+  /* ISO week — Monday based */
+
+  const weekKey = date => {
+
+    const { year, month, day } = partsOf(date);
+
+    const utc =
+
+      new Date(
+
+        Date.UTC(year, month - 1, day)
+
+      );
+
+    const weekday =
+
+      (utc.getUTCDay() + 6) % 7;
+
+    utc.setUTCDate(
+
+      utc.getUTCDate() - weekday
+
+    );
+
+    return dayKey(
+
+      new Date(
+
+        Date.UTC(
+
+          utc.getUTCFullYear(),
+
+          utc.getUTCMonth(),
+
+          utc.getUTCDate(),
+
+          12
+
+        )
+
+      )
+
+    );
+
+  };
+
+
+  const monthKey = date => {
+
+    const { year, month } = partsOf(date);
+
+    return `${year}-${pad(month)}`;
+
+  };
+
+
+  const yearKey = date =>
+
+    String(partsOf(date).year);
+
+
+  /* ---------- labels ---------- */
+
+  const MONTHS_SHORT = [
+
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+
+  ];
+
+
+  const labelFor = {
+
+    daily: key => {
+
+      const [year, month, day] = key.split("-").map(Number);
+
+      return `${day} ${MONTHS_SHORT[month - 1]} ${year}`;
+
+    },
+
+    weekly: key => {
+
+      const [year, month, day] = key.split("-").map(Number);
+
+      return `Wk of ${day} ${MONTHS_SHORT[month - 1]} ${year}`;
+
+    },
+
+    monthly: key => {
+
+      const [year, month] = key.split("-").map(Number);
+
+      return `${MONTHS_SHORT[month - 1]} ${year}`;
+
+    },
+
+    annual: key => key
+
+  };
+
+
+  /* ---------- bucket store ---------- */
+
+  const blankBucket = key => ({
+
+    key,
+
+    label: "",
+
+    customers: 0,
+
+    applications: 0,
+
+    disbursements: 0,
+
+    disbursementsAmount: 0,
+
+    activeLoans: 0,
+
+    repayments: 0,
+
+    repaymentsAmount: 0,
+
+    deposits: 0,
+
+    depositsAmount: 0,
+
+    withdrawals: 0,
+
+    withdrawalsAmount: 0
+
+  });
+
+
+  const store = {
+
+    daily: new Map(),
+
+    weekly: new Map(),
+
+    monthly: new Map(),
+
+    annual: new Map()
+
+  };
+
+
+  const add = (period, rawDate, field, amountField, amount) => {
+
+    if (!rawDate) {
+
+      return;
+
+    }
+
+
+    const date =
+
+      rawDate instanceof Date
+
+        ? rawDate
+
+        : new Date(rawDate);
+
+
+    if (Number.isNaN(date.getTime())) {
+
+      return;
+
+    }
+
+
+    let key;
+
+    if (period === "daily") key = dayKey(date);
+
+    else if (period === "weekly") key = weekKey(date);
+
+    else if (period === "monthly") key = monthKey(date);
+
+    else key = yearKey(date);
+
+
+    if (!store[period].has(key)) {
+
+      store[period].set(key, blankBucket(key));
+
+    }
+
+
+    const bucket = store[period].get(key);
+
+    bucket[field] += 1;
+
+    if (amountField) {
+
+      bucket[amountField] += number(amount);
+
+    }
+
+  };
+
+
+  /* ---------- feed the buckets ---------- */
+
+  const DISBURSED_STATUSES = [
+
+    "active",
+
+    "disbursed",
+
+    "running",
+
+    "completed",
+
+    "paid",
+
+    "closed"
+
+  ];
+
+
+  const fill = (period, from, to) => {
+
+    customersData.forEach(customer =>
+
+      add(period, customer.created_at, "customers")
+
+    );
+
+
+    applicationsData.forEach(application =>
+
+      add(period, application.created_at, "applications")
+
+    );
+
+
+    loansData.forEach(loan => {
+
+      if (
+
+        !DISBURSED_STATUSES.includes(
+
+          status(loan.loan_status)
+
+        )
+
+      ) {
+
+        return;
+
+      }
+
+
+      add(
+
+        period,
+
+        loan.approval_date || loan.application_date || loan.created_at,
+
+        "disbursements",
+
+        "disbursementsAmount",
+
+        loan.loan_amount
+
+      );
+
+    });
+
+
+    repaymentsData.forEach(repayment =>
+
+      add(
+
+        period,
+
+        repayment.payment_date || repayment.created_at,
+
+        "repayments",
+
+        "repaymentsAmount",
+
+        repayment.amount
+
+      )
+
+    );
+
+
+    depositsData.forEach(deposit =>
+
+      add(
+
+        period,
+
+        deposit.created_at,
+
+        "deposits",
+
+        "depositsAmount",
+
+        deposit.amount
+
+      )
+
+    );
+
+
+    withdrawalsData.forEach(withdrawal =>
+
+      add(
+
+        period,
+
+        withdrawal.created_at,
+
+        "withdrawals",
+
+        "withdrawalsAmount",
+
+        withdrawal.amount
+
+      )
+
+    );
+
+
+    /* active loans are evaluated as at the end of the bucket */
+
+    loansData.forEach(loan => {
+
+      if (
+
+        !["active", "disbursed", "running"].includes(
+
+          status(loan.loan_status)
+
+        )
+
+      ) {
+
+        return;
+
+      }
+
+
+      const startValue =
+
+        loan.approval_date || loan.application_date || loan.created_at;
+
+      if (!startValue) {
+
+        return;
+
+      }
+
+      const start =
+
+        new Date(startValue);
+
+      if (Number.isNaN(start.getTime())) {
+
+        return;
+
+      }
+
+
+      /* every bucket from the loan start to right now counts */
+
+      const cursor =
+
+        new Date(start.getTime());
+
+      const end =
+
+        new Date(now.getTime());
+
+      let guard = 0;
+
+      while (cursor <= end && guard < 800) {
+
+        const key =
+
+          period === "daily"
+
+            ? dayKey(cursor)
+
+            : period === "weekly"
+
+              ? weekKey(cursor)
+
+              : period === "monthly"
+
+                ? monthKey(cursor)
+
+                : yearKey(cursor);
+
+
+        if (!store[period].has(key)) {
+
+          store[period].set(key, blankBucket(key));
+
+        }
+
+        store[period].get(key).activeLoans += 1;
+
+
+        if (period === "daily") cursor.setDate(cursor.getDate() + 1);
+
+        else if (period === "weekly") cursor.setDate(cursor.getDate() + 7);
+
+        else if (period === "monthly") cursor.setMonth(cursor.getMonth() + 1);
+
+        else cursor.setFullYear(cursor.getFullYear() + 1);
+
+        guard += 1;
+
+      }
+
+    });
+
+  };
+
+
+  ["daily", "weekly", "monthly", "annual"].forEach(period =>
+
+    fill(period)
+
+  );
+
+
+  /* ---------- period counts ---------- */
+
+  const MS = {
+
+    day: 86400000,
+
+    week: 7 * 86400000
+
+  };
+
+
+  const todayKey = dayKey(now);
+
+  const thisWeekKey = weekKey(now);
+
+  const thisMonthKey = monthKey(now);
+
+  const thisYearKey = yearKey(now);
+
+
+  const yesterdayKey = dayKey(
+
+    new Date(now.getTime() - MS.day)
+
+  );
+
+  const lastWeekKey = weekKey(
+
+    new Date(now.getTime() - MS.week)
+
+  );
+
+
+  const previousMonthDate =
+
+    new Date(
+
+      Number(thisYearKey),
+
+      Number(thisMonthKey.slice(5, 7)) - 1,
+
+      1
+
+    );
+
+  previousMonthDate.setMonth(
+
+    previousMonthDate.getMonth() - 1
+
+  );
+
+  const lastMonthKey =
+
+    `${previousMonthDate.getFullYear()}-${pad(previousMonthDate.getMonth() + 1)}`;
+
+
+  const lastYearKey = String(Number(thisYearKey) - 1);
+
+
+  /* ---------- finalise ---------- */
+
+  const finalise = (period, limit) => {
+
+    const rows =
+
+      [...store[period].values()]
+
+        .map(bucket => ({
+
+          ...bucket,
+
+          label: labelFor[period](bucket.key)
+
+        }))
+
+        .sort((a, b) => (a.key < b.key ? 1 : -1));
+
+
+    const shown = limit ? rows.slice(0, limit) : rows;
+
+    const cumulative = cumulativeCustomers(shown, period);
+
+    return shown.map(row => ({
+
+      ...row,
+
+      customersToDate:
+
+        cumulative.get(row.key) ?? row.customers
+
+    }));
+
+  };
+
+
+  /* the bucket key for any date, in the given period */
+
+  const keyOf = (period, date) =>
+
+    period === "daily"
+
+      ? dayKey(date)
+
+      : period === "weekly"
+
+        ? weekKey(date)
+
+        : period === "monthly"
+
+          ? monthKey(date)
+
+          : yearKey(date);
+
+
+  /* customers registered up to the end of each bucket */
+
+  const cumulativeCustomers = (rows, period) => {
+
+    const sorted = [...rows].sort((a, b) => (a.key < b.key ? -1 : 1));
+
+    const map = new Map();
+
+    const firstKey = sorted.length ? sorted[0].key : null;
+
+    let running = 0;
+
+    if (firstKey) {
+
+      running =
+
+        customersData.filter(customer => {
+
+          if (!customer.created_at) {
+
+            return false;
+
+          }
+
+          const date = new Date(customer.created_at);
+
+          if (Number.isNaN(date.getTime())) {
+
+            return false;
+
+          }
+
+          return keyOf(period, date) < firstKey;
+
+        }).length;
+
+    }
+
+    sorted.forEach(row => {
+
+      running += row.customers;
+
+      map.set(row.key, running);
+
+    });
+
+    return map;
+
+  };
+
+
+  const totalsOf = rows =>
+
+    rows.reduce(
+
+      (totals, row) => ({
+
+        customers: totals.customers + row.customers,
+
+        applications: totals.applications + row.applications,
+
+        disbursements: totals.disbursements + row.disbursements,
+
+        activeLoans: Math.max(totals.activeLoans, row.activeLoans),
+
+        disbursementsAmount:
+
+          totals.disbursementsAmount + row.disbursementsAmount,
+
+        repayments: totals.repayments + row.repayments,
+
+        repaymentsAmount:
+
+          totals.repaymentsAmount + row.repaymentsAmount,
+
+        deposits: totals.deposits + row.deposits,
+
+        depositsAmount:
+
+          totals.depositsAmount + row.depositsAmount,
+
+        withdrawals: totals.withdrawals + row.withdrawals,
+
+        withdrawalsAmount:
+
+          totals.withdrawalsAmount + row.withdrawalsAmount
+
+      }),
+
+      blankBucket("total")
+
+    );
+
+
+  const totals = {
+
+    daily: totalsOf(finalise("daily")),
+
+    weekly: totalsOf(finalise("weekly")),
+
+    monthly: totalsOf(finalise("monthly")),
+
+    annual: totalsOf(finalise("annual"))
+
+  };
+
+
+  /* ---------- current periods (for the summary strip) ---------- */
+
+  const withLabel = (period, key, fallback) => {
+
+    const bucket =
+
+      store[period].get(key) || blankBucket(key);
+
+    return {
+
+      ...blankBucket(key),
+
+      ...bucket,
+
+      label: labelFor[period](key),
+
+      periodLabel:
+
+        fallback || labelFor[period](key)
+
+    };
+
+  };
+
+
+  const current = {
+
+    daily: withLabel("daily", todayKey, "Today"),
+
+    yesterday: withLabel("daily", yesterdayKey, "Yesterday"),
+
+    weekly: withLabel("weekly", thisWeekKey, "This week"),
+
+    lastWeek: withLabel("weekly", lastWeekKey, "Last week"),
+
+    monthly: withLabel("monthly", thisMonthKey, "This month"),
+
+    lastMonth: withLabel("monthly", lastMonthKey, "Last month"),
+
+    annual: withLabel("annual", thisYearKey, "This year"),
+
+    lastYear: withLabel("annual", lastYearKey, "Last year")
+
+  };
+
+
+  return {
+
+    generatedAt: now.toISOString(),
+
+    timezone: businessTimezone,
+
+    today: todayKey,
+
+    thisWeek: thisWeekKey,
+
+    thisMonth: thisMonthKey,
+
+    thisYear: thisYearKey,
+
+    current,
+
+    totals,
+
+    breakdowns: {
+
+      daily: finalise("daily", 30),
+
+      weekly: finalise("weekly", 26),
+
+      monthly: finalise("monthly", 24),
+
+      annual: finalise("annual", 10)
+
+    }
+
+  };
+
+}
+
+
 app.get(
   "/api/admin/statistics",
   authenticateAdmin,
@@ -3203,6 +4066,7 @@ app.get(
             } = await supabase
               .from(table)
               .select(columns)
+              .order("created_at", { ascending: true })
               .range(
                 from,
                 from + pageSize - 1
@@ -4725,11 +5589,38 @@ const analyticsTotals = {
          RESPONSE
       ===================================== */
 
+      /* =====================================
+         PERIOD BREAKDOWNS FOR REPORTS
+      ===================================== */
+
+      const periodBreakdown =
+
+        buildPeriodBreakdown({
+
+          customers: customersData,
+
+          applications: applicationsData,
+
+          loans: loansData,
+
+          repayments: repaymentsData,
+
+          deposits: depositsData,
+
+          withdrawals: withdrawalsData,
+
+          now
+
+        });
+
+
       const statisticsResponseBody = {
 
         success: true,
 
         statistics: {
+
+          periodBreakdown,
 
           monthlyAnalytics,
 
